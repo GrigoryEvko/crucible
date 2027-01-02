@@ -109,16 +109,15 @@ using Refusal = ::foundation::alloc::TakeRefusal;
 using ColdTake = void* (*)(std::size_t, std::size_t) noexcept;
 
 // The block of a request from the bin of its class.  An empty bin leaves for the
-// take TakeSlot, and a request of more than 128 KiB for the take TakeLarge.  It is the
+// take TakeSlot, and a request of more than 2 MiB for the take TakeLarge.  It is the
 // whole hot path of the two plain takes, and it writes nothing when it leaves.  So
 // a cold take gets the two words of the request as they came, and the hot path
 // needs no frame, no spill and no test of a null pointer.
 template <ColdTake TakeSlot, ColdTake TakeLarge>
 [[nodiscard, gnu::always_inline]] inline void* take_ready_block_(std::size_t bytes, std::size_t alignment) noexcept {
     using Door = ::foundation::alloc::detail::ConstantBlockDoor;
-    Option<::foundation::alloc::SizeClass> const size_class =
-        ::foundation::alloc::detail::class_of_last_byte_<::foundation::alloc::kDoorClassCount>(
-            ::foundation::alloc::detail::last_byte_of_request_(bytes, alignment));
+    Option<::foundation::alloc::SizeClass> const size_class = ::foundation::alloc::detail::class_of_last_byte_(
+        ::foundation::alloc::detail::last_byte_of_request_(bytes, alignment));
     if (size_class.is_none()) [[unlikely]] {
         return TakeLarge(bytes, alignment);
     }
@@ -138,7 +137,7 @@ template <ColdTake TakeSlot, ColdTake TakeLarge>
     return __builtin_bit_cast(void*,
                               ::foundation::alloc::detail::AmbientBlockDoor::take(rounded_request_(bytes, alignment)));
 }
-// The same for a request of more than 128 KiB, from the large blocks first.  It needs
+// The same for a request of more than 2 MiB, from the large blocks first.  It needs
 // more registers, so a refill of a bin does not share a function with it.
 [[nodiscard, gnu::always_inline]] inline void* take_large_or_null_(std::size_t bytes, std::size_t alignment) noexcept {
     return __builtin_bit_cast(void*, ::foundation::alloc::detail::AmbientBlockDoor::take_large(
@@ -167,15 +166,12 @@ template <ColdTake TakeSlot, ColdTake TakeLarge>
 // decides one time, before the take: a test of the size after the take joins
 // the test of null, and -fharden-compares doubles the compound condition.
 [[nodiscard, gnu::always_inline]] inline void* take_zeroed_or_null_(std::size_t bytes, std::size_t alignment) noexcept {
-    ByteCount const rounded = rounded_request_(bytes, alignment);
-    if (rounded.raw() > ::foundation::alloc::kLargestDoorSlotBytes) [[unlikely]] {
-        void* const large = __builtin_bit_cast(
-            void*, ::foundation::alloc::detail::AmbientBlockDoor::take_zeroed_large(rounded, alignment));
-        if (large != nullptr) return large;
-    }
     if (!is_slot_request_(bytes, alignment)) [[unlikely]] {
-        return __builtin_bit_cast(
-            void*, ::foundation::alloc::detail::AmbientBlockDoor::take_zeroed_span(rounded_request_(bytes, alignment)));
+        using Door = ::foundation::alloc::detail::AmbientBlockDoor;
+        ByteCount const rounded = rounded_request_(bytes, alignment);
+        ::foundation::alloc::AddressWord const large = Door::take_zeroed_large(rounded, alignment);
+        return __builtin_bit_cast(void*, large == ::foundation::alloc::AddressWord{0} ? Door::take_zeroed_span(rounded)
+                                                                                      : large);
     }
     void* const storage = take_or_null_(bytes, alignment);
     if (storage == nullptr) [[unlikely]] {
@@ -222,13 +218,15 @@ template <ColdTake TakeSlot, ColdTake TakeLarge>
 // The storage of the rounded bytes back to the allocator of the base.  The hot
 // path changes nothing when it releases nothing, so a cold path gets the same words.
 [[gnu::always_inline]] inline void give_storage_(void* storage, ByteCount bytes) noexcept {
-    using ::foundation::alloc::detail::ReleaseNeed;
-    ReleaseNeed const need = ::foundation::alloc::detail::AmbientBlockDoor::try_release(
-        __builtin_bit_cast(::foundation::alloc::AddressWord, storage), bytes);
-    if (need == ReleaseNeed::none) [[likely]]
-        return;
-    if (need == ReleaseNeed::release_slot) return give_slot_cold_(storage, bytes);
-    give_large_apart_(storage, bytes);
+    Option<::foundation::alloc::SizeClass> const size_class = ::foundation::alloc::class_of_rounded_bytes(bytes);
+    if (size_class.is_none()) [[unlikely]] {
+        return give_large_apart_(storage, bytes);
+    }
+    if (!::foundation::alloc::detail::AmbientBlockDoor::try_release(
+            __builtin_bit_cast(::foundation::alloc::AddressWord, storage),
+            Option<::foundation::alloc::SizeClass>{size_class}.expect("the test above found a class"))) [[unlikely]] {
+        give_slot_cold_(storage, bytes);
+    }
 }
 
 #else

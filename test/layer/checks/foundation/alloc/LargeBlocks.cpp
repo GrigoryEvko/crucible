@@ -17,8 +17,8 @@ static_assert(!std::is_copy_assignable_v<LargeBlocks> && !std::is_move_assignabl
 // The object ends with no code, so a thread that runs past the end of the program can still give a block.
 static_assert(std::is_trivially_destructible_v<LargeBlocks>);
 
-// A block of the heap door has more than two granules, and a whole count of granules holds the largest one.
-static_assert(kLargestDoorSlotBytes == 2 * kGranuleBytes && kMostLargeBytes % kGranuleBytes == 0);
+// Each block past the largest slot has the granules of the shortest one, and a whole count of granules holds the largest one.
+static_assert(kLargestSlotBytes == kFewestGranules * kGranuleBytes && kMostLargeBytes % kGranuleBytes == 0);
 
 // One call of the kernel takes the runs of a step.
 static_assert(kRunsOfCall <= os::kMaxDecommitRanges);

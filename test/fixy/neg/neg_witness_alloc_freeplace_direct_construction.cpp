@@ -24,6 +24,6 @@ template <class T> T&& rvalue() noexcept;
 }  // namespace forge
 
 int main() {
-    [[maybe_unused]] auto forged = foundation::alloc::FreePlace{forge::rvalue<foundation::alloc::GranuleRun>()};
+    [[maybe_unused]] auto forged = foundation::alloc::FreePlace{forge::rvalue<foundation::alloc::RunSlot>(), forge::rvalue<std::uint32_t>()};
     return 0;
 }

@@ -35,13 +35,6 @@ namespace foundation::alloc {
 
 namespace {
 
-// The bytes of a page of the fill, the most pages of records that a growth keeps ahead of the last full one, the pages
-// that one growth fills at most, and the fewest of them while a page is ahead.
-constexpr std::uint32_t kFillPageBytes = 4096;
-constexpr std::uint32_t kPagesAhead = 16;
-constexpr std::uint32_t kPagesOfFill = 6;
-constexpr std::uint32_t kFewestPagesOfFill = 4;
-
 // The turns of one step of the purge.  Each one covers a bounded walk of a space (LargeSpace::step_pass).
 constexpr std::uint32_t kTurnsOfPurge = 64;
 
@@ -66,14 +59,6 @@ AddressWord LargeBlocks::take_zeroed(core::ByteCount bytes) noexcept {
     OldRuns old{};
     AddressWord const block = take_<OldRuns&>(bytes, old);
     if (block != AddressWord{0}) clear_old_(block, bytes, old);
-    return block;
-}
-
-AddressWord LargeBlocks::take_kept_zeroed(GranuleRun run, core::ByteCount bytes) noexcept {
-    OldRuns old{};
-    old.add_run(run);
-    AddressWord const block = take_kept(run);
-    clear_old_(block, bytes, old);
     return block;
 }
 
@@ -190,12 +175,10 @@ FreePlace LargeBlocks::take_warm_(std::uint32_t index, std::uint32_t count) noex
 
 FreePlace LargeBlocks::grow_(std::uint32_t index, std::uint32_t count) noexcept {
     LargeSpace& space = spaces_[index];
-    if (!space.is_started() && !start_space_(index)) return FreePlace{};
+    if (!space.is_started() && !start_space_(index, count)) return FreePlace{};
     TopPlace const found = space.find_top(count);
-    if (found.is_empty() || (found.end() >= space.open_end() && !open_more_(index, found.end()))) return FreePlace{};
-    FreePlace place = space.take_top(found);
-    fill_ahead_(index);
-    return place;
+    if (found.is_empty() || (found.end() > space.open_end() && !open_more_(index, found.end()))) return FreePlace{};
+    return space.take_top(found);
 }
 
 bool LargeBlocks::open_range_() noexcept {
@@ -232,37 +215,20 @@ bool LargeBlocks::open_range_() noexcept {
     }
     auto const range = reservation_.get();
     first_address_.store_release(range->address_of(range->whole()));
-    open_bytes_.store_release(kTablesOffset);
     node_way_.store_release(static_cast<std::uint32_t>(os::pick_cpu_node_way()));
     state_.store_release(kOpen);
     return true;
 }
 
-bool LargeBlocks::open_part_(std::uint64_t offset, std::uint64_t bytes) noexcept {
-    os::Reservation& range = *reservation_.get();
-    return range.open_part(part_of(range, offset, bytes)).is_ok();
-}
-
-// The next records and the next bits of the space.  The first ones lie around the middle of its table, so one call opens
-// them.  Each later part ends where the open pages of the table begin, or begins where they end.
-bool LargeBlocks::open_table_(std::uint32_t index) noexcept {
+bool LargeBlocks::start_space_(std::uint32_t index, std::uint32_t count) noexcept {
     LargeSpace& space = spaces_[index];
-    std::uint32_t const from = space.table_end() - index * kSpaceGranules;
-    std::uint64_t const page = table_page_(index);
-    std::uint64_t const records = page + kMostHostPageBytes + std::uint64_t{from} * sizeof(GranuleRecord);
-    std::uint64_t const bits = page - (std::uint64_t{from} + kTableGranules) / kGranulesOfWord * sizeof(GranuleBits);
-    bool const is_open = from == 0 ? open_part_(bits, records + kRecordsOfPart - bits)
-                                   : open_part_(records, kRecordsOfPart) && open_part_(bits, kBitsOfPart);
-    if (is_open) space.raise_table_end(space.table_end() + kTableGranules);
-    return is_open;
-}
-
-bool LargeBlocks::start_space_(std::uint32_t index) noexcept {
-    LargeSpace& space = spaces_[index];
-    std::uint32_t const first = index * kSpaceGranules;
-    space.raise_table_end(first);
-    if (!open_table_(index)) return false;
-    space.start(first, SpaceTable{.middle = first_address_.load_acquire() + table_page_(index) + kFirstBitBytes});
+    GranuleRun const table{index * kSpaceGranules, kTableGranules};
+    std::uint32_t const pieces = (count + (kPieceGranules - 1)) / kPieceGranules;
+    std::uint32_t const end = table.end() + core::min(pieces * kPieceGranules, kSpaceGranules - kTableGranules);
+    if (!open_granules_(index, table.first, end)) return false;
+    std::uint64_t const address = first_address_.load_acquire() + std::uint64_t{table.first} * kGranuleBytes;
+    space.start(table, SpaceTable{.middle = address + kMiddleBytes});
+    space.raise_open_end(end);
     static_cast<void>(started_.fetch_or_acq_rel(1U << index));
     return true;
 }
@@ -272,55 +238,28 @@ bool LargeBlocks::open_more_(std::uint32_t index, std::uint32_t end) noexcept {
     std::uint32_t const first = space.first();
     std::uint32_t const from = space.open_end();
     std::uint32_t const opened = from - first;
-    // A join reads the record past the last block, so one more granule is open.
-    std::uint32_t const needed = end - first + 1;
-    std::uint32_t const wanted = core::max(needed, opened + core::max(opened / kGrowthShare, kPieceGranules));
+    std::uint32_t const wanted = core::max(end - first, opened + core::max(opened / kGrowthShare, kPieceGranules));
     std::uint32_t const pieces = (wanted + (kPieceGranules - 1)) / kPieceGranules;
-    std::uint32_t const to = first + core::min(pieces * kPieceGranules, kSpaceGranules);
-    while (to > space.table_end())
-        if (!open_table_(index)) return false;
+    std::uint32_t const to = first + core::min(pieces * kPieceGranules, kSpaceGranules - kTableGranules);
+    if (!open_granules_(index, from, to)) return false;
+    space.raise_open_end(to);
+    return true;
+}
+
+bool LargeBlocks::open_granules_(std::uint32_t index, std::uint32_t from, std::uint32_t end) noexcept {
     os::Reservation& range = *reservation_.get();
-    std::uint64_t const offset = std::uint64_t{from} * kGranuleBytes;
-    std::uint64_t const bytes = std::uint64_t{to - from} * kGranuleBytes;
+    os::ReservedRange const part =
+        part_of(range, std::uint64_t{from} * kGranuleBytes, std::uint64_t{end - from} * kGranuleBytes);
     // The policy comes first, because the kernel gives the frames of a locked map when it opens.  A refused bind keeps
     // the policy of the thread (the fallbacks of foundation/os/PageSource.h).
     for (os::NumaNodeId const node : os::NumaNodeId::check(index / kSpacesOfNode)) {
         os::NumaNodeSet only_node{};
         only_node.set(node);
-        os::Placement const placement =
-            space.count_growths() % 2 == 0 ? os::Placement::on_node(node) : os::Placement::interleaved(only_node);
-        static_cast<void>(range.bind(part_of(range, offset, bytes), placement));
+        os::Placement const placement = spaces_[index].count_growths() % 2 == 0 ? os::Placement::on_node(node)
+                                                                                : os::Placement::interleaved(only_node);
+        static_cast<void>(range.bind(part, placement));
     }
-    if (!open_part_(offset, bytes)) return false;
-    space.raise_open_end(to);
-    return true;
-}
-
-// The frames come in the takes that grow the space, some pages for each growth, so each growth pays about the same.  The
-// pages ahead are at most as many as the full ones.  So a space of less than 12 MiB, whose records fill no page, gets no
-// page ahead.  A refused call leaves the records to their first write.
-// A look with nothing to fill notes where the next full page ends, and the growths before that place need no look.
-void LargeBlocks::fill_ahead_(std::uint32_t index) noexcept {
-    LargeSpace& space = spaces_[index];
-    std::uint32_t const used = space.top() - space.first();
-    if (os::host_page_bytes().raw() != kFillPageBytes) {
-        space.note_next_fill(~std::uint32_t{0});
-        return;
-    }
-    std::uint32_t const full = (used * std::uint32_t{sizeof(GranuleRecord)} + kFirstBitBytes) / kFillPageBytes;
-    std::uint32_t const filled = space.filled_pages();
-    std::uint32_t const to = core::min(full + core::min(full, kPagesAhead), filled + kPagesOfFill);
-    bool const has_page_ahead = filled > full;
-    if (to <= filled || (has_page_ahead && to - filled < kFewestPagesOfFill)) {
-        std::uint32_t const next_used =
-            ((full + 1) * kFillPageBytes - kFirstBitBytes) / std::uint32_t{sizeof(GranuleRecord)};
-        space.note_next_fill(space.first() + next_used);
-        return;
-    }
-    os::Reservation& range = *reservation_.get();
-    static_cast<void>(range.populate(committed_part(range, table_page_(index) + std::uint64_t{filled} * kFillPageBytes,
-                                                    std::uint64_t{to - filled} * kFillPageBytes)));
-    space.raise_filled_pages(to);
+    return range.open_part(part).is_ok();
 }
 
 bool LargeBlocks::move_free_pages(os::Reservation& target, os::CommittedRange const& place) noexcept {
@@ -433,7 +372,6 @@ LargeSpace::Census LargeBlocks::census() const noexcept {
         if (!space.is_started()) continue;
         LargeSpace::Census const one = space.census();
         sum.blocks += one.blocks;
-        sum.kept += one.kept;
         sum.returned += one.returned;
         sum.holes += one.holes;
         sum.free_granules += one.free_granules;
@@ -448,23 +386,19 @@ GranuleRun LargeBlocks::run_of_address(AddressWord first) const noexcept {
     std::uint64_t const offset = static_cast<std::uint64_t>(first) - first_address_.load_acquire();
     auto const granule = core::wrapping_narrow<std::uint32_t>(offset / kGranuleBytes);
     LargeSpace const& space = spaces_[granule / kSpaceGranules];
-    if (offset % kGranuleBytes != 0 || granule >= space.top()) return GranuleRun{};
-    return space.block_at(granule);
+    return offset % kGranuleBytes == 0 ? space.block_at(granule) : GranuleRun{};
 }
 
 bool LargeBlocks::try_give_address(AddressWord first) noexcept {
     GranuleRun const run = run_of_address(first);
-    if (run.is_empty()) return false;
-    give(run);
-    return true;
+    return !run.is_empty() && give_(run);
 }
 
 void LargeBlocks::refuse_give_(AddressWord first, core::ByteCount bytes) const noexcept {
     if (!run_of_address(first).is_empty()) {
-        core::fatal(
-            "foundation: a release of {} bytes gave back the block of more than 128 KiB at the address {}, which "
-            "holds another count of granules of 64 KiB, so the count of the release is wrong",
-            bytes.raw(), static_cast<std::uint64_t>(first));
+        core::fatal("foundation: a release of {} bytes gave back the block of more than 2 MiB at the address {}, which "
+                    "holds another count of granules of 64 KiB, so the count of the release is wrong",
+                    bytes.raw(), static_cast<std::uint64_t>(first));
     }
     detail::refuse_block_release_(first, bytes);
 }
@@ -475,63 +409,68 @@ void detail::refuse_block_release_(AddressWord first, core::ByteCount bytes) noe
                 bytes.raw(), static_cast<std::uint64_t>(first));
 }
 
-// Walks the runs from the first one on, and then the lists.  Each run starts where the one before it ends, and the last
-// one ends at the top.  So no two runs share a granule, and each granule has a run.
+// Walks the runs from the first one on, and then the lists, the records with no run and the notes.  Each run starts where
+// the one before it ends, and the last one ends at the top.  So no two runs share a granule, and each granule has a run.
 LargeSpace::Census LargeSpace::census() const noexcept {
-    // The granules inside of a run whose records the census reads.
-    constexpr std::uint32_t kLooksInside = 256;
     Census sum{};
-    // No block ever had the granule at the top, because the top only grows.
-    sum.is_whole = record_(top()).state.load_acquire() == 0;
     std::uint32_t listed = 0;
-    bool is_pass_at_a_start = pass_start_ == top();
-    for (std::uint32_t at = first_ + 1; at != top();) {
-        is_pass_at_a_start = is_pass_at_a_start || at == pass_start_;
-        GranuleRecord const& own = record_(at);
-        std::uint32_t const state = own.state.load_acquire();
-        GranuleRun const run{at, own.count};
-        // A block on the stack and a kept one changed only their first record.
-        bool const has_live_tail = (state == kReturned || state == kKept) && run.count > 1;
-        std::uint32_t const last = has_live_tail ? kLive : state;
-        bool const has_end = !run.is_empty() && run.count <= top() - at && record_(run.end() - 1).count == run.count
-                          && state_of_(run.end() - 1) == last;
-        if (!has_end) {
+    // The records of the two ends, and the record none.
+    std::uint32_t records = static_cast<std::uint32_t>(RunSlot::first);
+    bool is_pass_at_a_run = pass_ == RunSlot::bottom || pass_ == RunSlot::end;
+    RunSlot before = RunSlot::bottom;
+    std::uint32_t at = run_(before).run.end();
+    for (RunSlot slot = run_(before).above; slot != RunSlot::end; slot = run_(slot).above) {
+        RunRecord const& own = run_(slot);
+        RunState const state = own.state.load_acquire();
+        GranuleRun const run = own.run;
+        bool const has_place = state != RunState::none && own.below == before && run.first == at && !run.is_empty()
+                            && run.count <= top() - at;
+        if (!has_place) {
             sum.is_whole = false;
             return sum;
         }
-        if (state == kHole) {
+        ++records;
+        is_pass_at_a_run = is_pass_at_a_run || slot == pass_;
+        if (state == RunState::hole) {
             ++sum.holes;
             sum.free_granules += run.count;
-            // Two holes beside each other have one hole for the two.
-            sum.is_whole = sum.is_whole && state_of_(at - 1) != kHole;
+            // Two holes beside each other have one record for the two.
+            sum.is_whole = sum.is_whole && run_(before).state.load_acquire() != RunState::hole;
         } else {
-            ++(state == kKept ? sum.kept : state == kReturned ? sum.returned : sum.blocks);
+            ++(state == RunState::returned ? sum.returned : sum.blocks);
+            sum.is_whole = sum.is_whole && run.count >= kFewestGranules && entry_of_(run.first).load_acquire() == slot;
         }
-        // A record inside of a run is no start, so the way from a noted place ends at a run (find_start_).
-        for (std::uint32_t inside = at + 1; inside < core::min(run.end(), at + kLooksInside); ++inside) {
-            std::uint32_t const old = record_(inside).state.load_acquire();
-            sum.is_whole = sum.is_whole && (old == 0 || (old & (kTail | kInner)) != 0);
-        }
-        each_word_(run, [this, &sum, state](std::uint32_t word, std::uint64_t mask) noexcept {
-            GranuleBits const& bits = bits_at_(word);
+        bool const has_warm_bits = state != RunState::hole || own.is_warm != 0;
+        each_word_(run, [this, &sum, has_warm_bits](std::uint32_t word, std::uint64_t mask) noexcept {
+            GranuleWord const& bits = word_at_(word);
             sum.framed_granules += core::wrapping_narrow<std::uint32_t>(core::popcount(bits.framed & mask));
-            // A granule of a block has a frame and is not aged.
-            if (state != kHole) sum.is_whole = sum.is_whole && (bits.framed & ~bits.aged & mask) == mask;
+            // A granule of a block and of a warm hole has a frame and is not aged.
+            if (has_warm_bits) sum.is_whole = sum.is_whole && (bits.framed & ~bits.aged & mask) == mask;
         });
+        before = slot;
         at = run.end();
     }
+    sum.is_whole = sum.is_whole && at == top() && run_(RunSlot::end).below == before && is_pass_at_a_run;
     for (core::Index<kListCount> const list : core::IndexRange<kListCount>{}) {
-        std::uint32_t before = kNoGranule;
-        for (std::uint32_t at = heads_.at(list); at != kNoGranule; at = record_(at).next.load_acquire()) {
-            sum.is_whole = sum.is_whole && state_of_(at) == kHole && record_(at).before == before
-                        && list_of_(record_(at).count) == list.raw();
-            before = at;
+        RunSlot last = RunSlot::none;
+        for (RunSlot slot = heads_.at(list); slot != RunSlot::none; slot = run_(slot).next.load_acquire()) {
+            RunRecord const& hole = run_(slot);
+            sum.is_whole = sum.is_whole && hole.state.load_acquire() == RunState::hole && hole.before == last
+                        && hole.list == list.raw() && list_of_(hole.run.count) == list.raw();
+            last = slot;
             if (++listed > sum.holes) break;
         }
         bool const is_filled = (filled_.at(ListWord::mask(list.raw() / 64)) >> list.raw() % 64 & 1U) != 0;
-        sum.is_whole = sum.is_whole && is_filled == (heads_.at(list) != kNoGranule);
+        sum.is_whole = sum.is_whole && is_filled == (heads_.at(list) != RunSlot::none);
     }
-    sum.is_whole = sum.is_whole && is_pass_at_a_start && listed == sum.holes && free_ == sum.free_granules;
+    // Each record up to the first unused one has a run or waits for one.
+    for (RunSlot slot = freed_; slot != RunSlot::none && records <= static_cast<std::uint32_t>(unused_);
+         slot = run_(slot).next.load_acquire()) {
+        sum.is_whole = sum.is_whole && run_(slot).state.load_acquire() == RunState::none;
+        ++records;
+    }
+    sum.is_whole = sum.is_whole && records == static_cast<std::uint32_t>(unused_) && listed == sum.holes
+                && free_ == sum.free_granules;
     return sum;
 }
 

@@ -4,7 +4,7 @@
 //   - One thread begins with two free places of one list of the holes, and the one at the end of the space is the longer one.
 //     The next block fits only there.  Then the thread takes and gives blocks whose counts share a list, with small blocks
 //     between them.
-//   - Two threads have many blocks of 192 to 576 KiB beside the purge.  So a step of the purge can stop at the end of a
+//   - Two threads have many blocks of 2.1 to 2.5 MiB beside the purge.  So a step of the purge can stop at the end of a
 //     space, and the next block then stands there.
 //   - Eight threads have blocks of each size, and they give some of them to each other.  They take blocks as threads of
 //     three nodes, with a zero in each byte or with old bytes, through the heap door and from the spaces.  Some blocks are
@@ -14,7 +14,7 @@
 //   - Each block has a pattern of its own.  Its owner reads the pattern before the block goes to a different thread or back,
 //     so no two live blocks share a byte.  A zeroed block reads zero before the first write.
 //   - Each period of the purge ends.
-//   - At the end, no block is there, the records of the spaces are whole, and after the purge no page of a space stays.
+//   - At the end, no block is there, the records of the spaces are whole, and after the purge no page of a block stays.
 //
 // Each run has a process of its own, so its spaces start with no block.  Each program is a property.  So a run of ctest
 // takes fixed seeds, and the search of the nightly entry takes more of them in each night (the plan of
@@ -22,6 +22,7 @@
 
 #include <foundation/alloc/LargeBlocks.h>
 #include <foundation/alloc/LargeSpace.h>
+#include <foundation/alloc/Layout.h>
 #include <foundation/alloc/OwnerMap.h>
 #include <foundation/alloc/Purge.h>
 
@@ -65,7 +66,7 @@ constexpr std::size_t kKiB = std::size_t{1} << 10;
 constexpr std::size_t kMiB = std::size_t{1} << 20;
 constexpr std::size_t kPageBytes = 4096;
 constexpr std::size_t kLineBytes = 64;
-constexpr std::size_t kLargestSlab = 128 * kKiB;
+constexpr std::size_t kLargestSlab = alloc::kLargestSlotBytes;
 
 // The forks of a forker, and the steps of a period of the purge that ends.
 constexpr std::size_t kForks = 3;
@@ -147,23 +148,23 @@ struct Load final {
     std::size_t steps = 0;
 };
 
-// The bytes of a block, a whole count of lines.  The counts of 32 to 35 granules share a list, and so do the ones of 64 to
+// The bytes of a block, a whole count of lines.  The counts of 36 to 39 granules share a list, and so do the ones of 64 to
 // 71.
 [[nodiscard]] std::uint64_t draw_bytes(PhiloxStream& draws, Sizes sizes) noexcept {
     std::uint64_t const word = draws.next_word();
-    if (sizes == Sizes::of_one_list) return (word % 4 == 0 ? 3 + word / 4 % 3 : 64 + word / 4 % 8) * kGranule;
-    if (sizes == Sizes::some_granules) return (3 + word % 7) * kGranule;
+    if (sizes == Sizes::of_one_list) return (word % 4 == 0 ? 33 + word / 4 % 3 : 64 + word / 4 % 8) * kGranule;
+    if (sizes == Sizes::some_granules) return (33 + word % 7) * kGranule;
     auto const lines_below = [&draws](std::uint64_t bytes) noexcept {
         return draws.next_word() % (bytes / kLineBytes) * kLineBytes;
     };
     switch (word % 8) {
         case 0:
-            return (3 + word / 8 % 3) * kGranule;
+            return (33 + word / 8 % 3) * kGranule;
         case 1:
             return kLargestSlab + kLineBytes + lines_below(2 * kMiB);
         case 2:
         case 3:
-            return (32 + word / 8 % 4) * kGranule;
+            return (36 + word / 8 % 4) * kGranule;
         case 4:
             return (64 + word / 8 % 8) * kGranule;
         case 5:
@@ -171,7 +172,7 @@ struct Load final {
         case 6:
             return word / 8 % 8 == 0 ? 24 * kMiB + lines_below(24 * kMiB) : 5 * kMiB;
         default:
-            return kLineBytes + lines_below(120 * kKiB);
+            return kLineBytes + lines_below(word / 8 % 2 == 0 ? 120 * kKiB : kLargestSlab);
     }
 }
 
@@ -403,10 +404,10 @@ struct BusyPurger final {
     }
 };
 
-// The addresses of the granules of the process.
+// The addresses of the spaces of the process.
 class Spaces final {
 public:
-    // The first block of the process stands behind the first granule of the first space of the node 0.
+    // The first block of the node 0 stands in the mapping that begins with the first space.
     explicit Spaces(TestRunnerCtx const& test) noexcept {
         core::ByteCount const bytes{3 * kMiB};
         alloc::AddressWord const opened = alloc::process_large_blocks.take(bytes);
@@ -415,7 +416,9 @@ public:
         core::ByteCount const longer{7 * kMiB};
         alloc::AddressWord const low = RootTesting::take_large_on(test.cap(), 0, longer);
         constexpr std::uint64_t kSpaceBytes = std::uint64_t{alloc::kSpaceGranules} * kGranule;
-        range_.first = static_cast<std::uint64_t>(low) - kGranule;
+        range_.first = ::crucible::test::record_of_mapping(test, static_cast<std::uint64_t>(low))
+                           .expect("a mapping holds the block")
+                           .range.first;
         range_.end = range_.first + alloc::kSpaceCount * kSpaceBytes;
         CRUCIBLE_TEST_ASSERT(test, alloc::process_large_blocks.try_give(low, longer));
         CRUCIBLE_TEST_ASSERT(test, !alloc::process_large_blocks.holds(alloc::AddressWord{range_.first - 1})
@@ -431,7 +434,10 @@ private:
     ::crucible::test::MappingRange range_{};
 };
 
-// Runs the threads to their end, and gives each block back that is left.  Then no page of a space stays.
+// The pages that the tables of the spaces can keep.  The shortest block has more than four times as many.
+constexpr std::uint64_t kMostTableBytes = 512 * kKiB;
+
+// Runs the threads to their end, and gives each block back that is left.  Then no page of a block stays.
 template <class... Bodies>
 void run_threads(TestRunnerCtx const& test, std::uint32_t churners, Bodies... bodies) noexcept {
     Spaces const spaces{test};
@@ -451,9 +457,8 @@ void run_threads(TestRunnerCtx const& test, std::uint32_t churners, Bodies... bo
     for (int period = 0; period < 4; ++period)
         RandomPurger::run_period(test);
     alloc::LargeSpace::Census const facts = alloc::process_large_blocks.census();
-    CRUCIBLE_TEST_ASSERT(test,
-                         facts.is_whole && facts.blocks + facts.kept + facts.returned + facts.framed_granules == 0);
-    CRUCIBLE_TEST_ASSERT(test, spaces.count_resident_bytes(test) == 0);
+    CRUCIBLE_TEST_ASSERT(test, facts.is_whole && facts.blocks + facts.returned + facts.framed_granules == 0);
+    CRUCIBLE_TEST_ASSERT(test, spaces.count_resident_bytes(test) <= kMostTableBytes);
 }
 
 }  // namespace

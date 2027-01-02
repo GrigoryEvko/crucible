@@ -183,12 +183,6 @@ enum class RefusedBlock : std::uint8_t {
 // bins start at the second cache line.  A front lives at its place, as the first
 // member of its HeapState, so it does not copy or move.  Only the thread that
 // holds the heap writes it.
-// The run of a large block that a thread keeps, as the bits of a GranuleRun of
-// foundation/alloc/LargeSpace.h, which this light header does not name.
-enum class KeptLarge : std::uint64_t {
-    none = 0,
-};
-
 class HeapFront final {
 public:
     constexpr HeapFront() noexcept = default;
@@ -235,26 +229,13 @@ private:
     // One bin (the bins): three addresses of the bin stacks.  head is the
     // address of the next word.  The words of a new bin are zero, so it is empty
     // and full at once.  The spare word makes a bin 32 bytes, so each bin lies in
-    // one cache line, and the index of a class is one shift.  The spare word of one
-    // bin holds the kept large block (kept_large_).
+    // one cache line, and the index of a class is one shift.
     struct Bin final {
         std::uint64_t head = 0;
         std::uint64_t empty_end = 0;
         std::uint64_t full_begin = 0;
         std::uint64_t spare = 0;
     };
-
-    // The large block that the thread keeps for its next take, or none (the kept
-    // block of foundation/alloc/AmbientBlock.h).  It stands in the spare word of the
-    // bin of 160 KiB, which the heap door does not ask.  The sentinel keeps none,
-    // because each thread with no heap reads it.
-    static constexpr std::size_t kKeptLargeRow = kDoorClassCount + 1;
-    [[nodiscard, gnu::always_inline]] KeptLarge kept_large_() const noexcept {
-        return KeptLarge{bins_[kKeptLargeRow].spare};
-    }
-    [[gnu::always_inline]] void set_kept_large_(KeptLarge block) noexcept {
-        bins_[kKeptLargeRow].spare = static_cast<std::uint64_t>(block);
-    }
 
     // One block of a class with a slab, from the bin of the class (the fast
     // paths).  Complexity: O(1), six instructions with a constant class.  An

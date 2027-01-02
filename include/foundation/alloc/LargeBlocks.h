@@ -1,6 +1,6 @@
 #pragma once
 
-// The large blocks of the heap door: the blocks of more than 128 KiB and at most 1 GiB, from spaces of 1 TiB of
+// The large blocks of the heap door: the blocks of more than 2 MiB and at most 1 GiB, from spaces of 1 TiB of
 // address space (the space of foundation/alloc/LargeSpace.h).
 //
 //   LargeBlocks             the spaces of the process, whose address space the first large take reserves
@@ -10,14 +10,8 @@
 //                           the same with a zero in each byte
 //     blocks.try_give(first, bytes)
 //                           frees the block, or gives false for an address outside of the spaces
-//     blocks.run_to_give(first, bytes), blocks.give(run)
-//                           the two parts of try_give: the run of the block, or the empty run for an address
-//                           outside of the spaces, and the block back to its space
 //     blocks.run_of_address(first)
 //                           the run of the live block that starts at the address, or the empty run
-//     blocks.keep(run), blocks.take_kept(run), blocks.take_kept_zeroed(run, bytes)
-//                           a block that a thread keeps for its next take, and its address at that take (the kept
-//                           block of foundation/alloc/AmbientBlock.h)
 //     blocks.try_give_address(first), blocks.holds(first)
 //                           the same for a caller that knows only the address: false when no block starts there.
 //                           And true for an address inside of the spaces
@@ -41,20 +35,22 @@
 //   these frames back when nobody uses them, and later blocks stand in their own node again.
 //   At last the block stands past the last block of its space, and when that space is full, past the last one of the
 //   next space.
-//   A take gives no block, and the address 0, for more than 1 GiB, on a node past the ones with spaces, in a program that
+//   A take gives no block, and the address 0, for less than kFewestGranules granules, for more than 1 GiB, on a node past the ones with spaces, in a program that
 //   fills each space of its node, and when the kernel refuses the memory.  A process that starts with a limit of its
 //   address space gets no reservation.  With vm.overcommit_memory=2, it gets the reservation, whose closed bytes count as
-//   no commit, and the kernel can refuse to open a piece of it.  The caller then asks the slabs and the span source
+//   no commit, and the kernel can refuse to open a piece of it.  The caller then asks the span source
 //   (foundation/alloc/AmbientBlock.h).
 //
 // Address space
-//   The first large take reserves the address space of the spaces and of their tables at once, and all of it is closed.
-//   The kernel counts no byte of it, and it gives a page frame at the first write to a page.
+//   The first large take reserves the address space of the spaces at once, and all of it is closed.  The kernel counts no
+//   byte of it, and it gives a page frame at the first write to a page.
+//   The first granules of a space hold its table.  The first growth opens the whole table with the first piece, in one call
+//   and as one mapping.  One page of the table holds the first 96 records and the words of the first 128 MiB of the space,
+//   and no other page of it gets a frame before its first write.
 //   A growth of a space opens the granules and binds them to the node.  It opens at least kPieceGranules of them, and at
 //   least a part of 1 / kGrowthShare of the space, so the count of the mappings stays small.  Two pieces beside each
 //   other have two forms of the same memory policy.  So the kernel keeps them apart, and threads that write into
 //   different pieces change the lock words of different mappings at their page faults.
-//   A growth also gives some of the next records a frame, so no later take waits for the page of its record.
 //
 // Locked memory
 //   A program can lock its memory with mlockall, and the kernel then gives each page that the process can write a frame.
@@ -95,8 +91,8 @@
 //
 // Fork
 //   A child has the spaces and their blocks.  A space whose turn a thread of the parent had at the fork serves no take of
-//   the child (the fork of foundation/alloc/LargeSpace.h).  When each space of a node is so, the caller asks the slabs
-//   and the span source.  A child of a fork in the middle of the reservation makes one of its own.
+//   the child (the fork of foundation/alloc/LargeSpace.h).  When each space of a node is so, the caller asks the span
+//   source.  A child of a fork in the middle of the reservation makes one of its own.
 //
 // The spaces live for the process, so their reservation never ends.  This header is in the layer F0_doors of
 // utils/rule-table.txt, and src/foundation/alloc/LargeBlocks.cpp holds the bodies.
@@ -165,50 +161,20 @@ public:
     // end the process.  Complexity: O(1), and one more join for each block that came back during the turn of a different
     // thread.
     [[nodiscard]] CRUCIBLE_INLINE bool try_give(AddressWord first, ::foundation::core::ByteCount bytes) noexcept {
-        GranuleRun const run = run_to_give(first, bytes);
-        if (run.is_empty()) return false;
-        give(run);
-        return true;
-    }
-    // The checks of the give above.  Complexity: O(1).
-    [[nodiscard]] CRUCIBLE_INLINE GranuleRun run_to_give(AddressWord first,
-                                                         ::foundation::core::ByteCount bytes) const noexcept {
         std::uint64_t const offset = static_cast<std::uint64_t>(first) - first_address_.load_acquire();
-        if (offset >= open_bytes_.load_acquire()) return GranuleRun{};
+        if (offset >= kReservedBytes) return false;
         GranuleRun const run{::foundation::core::wrapping_narrow<std::uint32_t>(offset / kGranuleBytes),
                              granules_of_(bytes)};
-        if (offset % kGranuleBytes != 0 || !spaces_[run.first / kSpaceGranules].holds_block(run)) [[unlikely]]
+        if (offset % kGranuleBytes != 0 || !give_(run)) [[unlikely]]
             refuse_give_(first, bytes);
-        return run;
+        return true;
     }
-    // The block back to its space.  Complexity: that of try_give.
-    CRUCIBLE_INLINE void give(GranuleRun run) noexcept {
-        // The next owner can have the bytes right after the give, so the poison comes before it.
-        poison_run_(run);
-        spaces_[run.first / kSpaceGranules].give_whole(run, own_mark_());
-    }
-    // The granules that hold the bytes of a block.
-    [[nodiscard]] CRUCIBLE_INLINE static std::uint32_t granules_of(::foundation::core::ByteCount bytes) noexcept {
-        return granules_of_(bytes);
-    }
-    // The two steps of a kept block.  Complexity: O(1), one store.
-    CRUCIBLE_INLINE void keep(GranuleRun run) noexcept {
-        poison_run_(run);
-        spaces_[run.first / kSpaceGranules].keep(run);
-    }
-    [[nodiscard]] CRUCIBLE_INLINE AddressWord take_kept(GranuleRun run) noexcept {
-        spaces_[run.first / kSpaceGranules].take_kept(run);
-        return address_of_(run);
-    }
-    // The same with a zero in each byte.  Complexity: one write over the bytes.
-    [[nodiscard, gnu::cold, gnu::noinline]] AddressWord take_kept_zeroed(GranuleRun run,
-                                                                         ::foundation::core::ByteCount bytes) noexcept;
 
     // The record of the block has the count, so this give asks for none.  Complexity: one load more than the give above.
     [[nodiscard]] bool try_give_address(AddressWord first) noexcept;
     [[nodiscard]] GranuleRun run_of_address(AddressWord first) const noexcept;
     [[nodiscard]] bool holds(AddressWord first) const noexcept {
-        return static_cast<std::uint64_t>(first) - first_address_.load_acquire() < open_bytes_.load_acquire();
+        return static_cast<std::uint64_t>(first) - first_address_.load_acquire() < kReservedBytes;
     }
 
     // False when no such move can come: no large block was there yet, or the process made its last move.  Complexity: two
@@ -254,26 +220,23 @@ private:
     // The fewest granules of a growth: 32 MiB (the address space).
     static constexpr std::uint32_t kPieceGranules = 512;
     static constexpr std::uint32_t kGrowthShare = 256;
-    // The granules whose records and bits open at one time.  Their bytes are a whole count of the pages of each host.
-    static constexpr std::uint32_t kTableGranules = ::foundation::core::min(std::uint32_t{1} << 19, kSpaceGranules);
-    static constexpr std::uint64_t kRecordsOfPart = std::uint64_t{kTableGranules} * sizeof(GranuleRecord);
-    static constexpr std::uint64_t kBitsOfPart = kTableGranules / kGranulesOfWord * sizeof(GranuleBits);
     // The looks at the turn of one space before a take asks the next one.
     static constexpr std::uint32_t kPatience = 100;
 
-    // The reservation: the granules of each space, and then the table of each space.  The middle of a table lies in one of
-    // its pages (table_page_), behind the bits of the first 256 MiB.  So a page of 4 KiB also holds the records of the
-    // first 12 MiB, and a small program has one page of the table.
-    static constexpr std::uint64_t kMostHostPageBytes = std::uint64_t{64} << 10;
-    static constexpr std::uint32_t kFirstBitBytes = 1024;
-    static constexpr std::uint64_t kBitBytes = kSpaceGranules / kGranulesOfWord * sizeof(GranuleBits);
-    static constexpr std::uint64_t kTableBytes =
-        kBitBytes + std::uint64_t{kSpaceGranules} * sizeof(GranuleRecord) + kMostHostPageBytes;
-    static constexpr std::uint64_t kTablesOffset = std::uint64_t{kSpaceCount} * kSpaceGranules * kGranuleBytes;
-    static constexpr std::uint64_t kReservedBytes = kTablesOffset + kSpaceCount * kTableBytes;
-    [[nodiscard]] static constexpr std::uint64_t table_page_(std::uint32_t index) noexcept {
-        return kTablesOffset + index * kTableBytes + kBitBytes;
-    }
+    // The table of a space: its words, which end in the middle of the table, and then its records.  Each block has more than
+    // kFewestGranules granules, and a hole can lie on each side of it.  The middle lies in a page, behind the words of the
+    // first 128 MiB.  So a page of 4 KiB also holds the first 96 records, and a small program has one page of the table.
+    static constexpr std::uint64_t kFirstWordBytes = 1024;
+    static constexpr std::uint64_t kMiddleBytes =
+        kSpaceGranules / kGranulesOfWord * sizeof(GranuleWord) + kFirstWordBytes;
+    static constexpr std::uint64_t kRecordBytes =
+        std::uint64_t{2 * (kSpaceGranules / kFewestGranules)} * sizeof(RunRecord);
+    static constexpr std::uint64_t kUnitBytes = kFewestGranules * kGranuleBytes;
+    static constexpr std::uint32_t kTableGranules = ::foundation::core::wrapping_narrow<std::uint32_t>(
+        (kMiddleBytes + kRecordBytes + (kUnitBytes - 1)) / kUnitBytes * kFewestGranules);
+    static constexpr std::uint64_t kReservedBytes = std::uint64_t{kSpaceCount} * kSpaceGranules * kGranuleBytes;
+    // No block has an offset from this address, so it stands for the reservation before it is there.
+    static constexpr std::uint64_t kNoReservation = std::uint64_t{1} << 63;
 
     // A place of a space.  A take that finds none gives the place with no granule.
     struct Found final {
@@ -291,10 +254,20 @@ private:
         return mark_of_process(::foundation::os::current_fork_epoch().raw());
     }
 
+    // The give of a run that lies in the reservation, or false for one that is no live block.
+    [[nodiscard]] CRUCIBLE_INLINE bool give_(GranuleRun run) noexcept {
+        // The next owner can have the bytes right after the give, so the poison comes before it.
+        poison_run_(run);
+        return spaces_[run.first / kSpaceGranules].try_give(run, own_mark_());
+    }
+
+    // The fewest bytes of a block (LargeSpace::kFewestGranules).
+    static constexpr std::size_t kFewestLargeBytes = (kFewestGranules - 1) * kGranuleBytes + 1;
+
     // The old runs come as NoOldRuns or as OldRuns&, so a plain take has no object in memory.
     template <class Old>
     [[nodiscard]] CRUCIBLE_INLINE AddressWord take_(::foundation::core::ByteCount bytes, Old old) noexcept {
-        if (bytes.raw() - 1 >= kMostLargeBytes) [[unlikely]]
+        if (bytes.raw() - kFewestLargeBytes > kMostLargeBytes - kFewestLargeBytes) [[unlikely]]
             return AddressWord{0};
         if (!is_open()) [[unlikely]] {
             if (!open_range_()) return AddressWord{0};
@@ -330,7 +303,7 @@ private:
     [[nodiscard, gnu::noinline]] AddressWord take_other_(std::uint32_t node, std::uint32_t count, ShortTake begun,
                                                          Old old) noexcept {
         TurnMark const own = own_mark_();
-        Found found{node * kSpacesOfNode, LargeSpace::place_of(begun, count)};
+        Found found{node * kSpacesOfNode, spaces_[node * kSpacesOfNode].place_of(begun)};
         if (begun.end == ShortEnd::busy) {
             found.space = wait_for_space_(node, own);
             if (found.space == kSpaceCount) return AddressWord{0};
@@ -378,12 +351,12 @@ private:
     void close_() noexcept { state_.store_release(kRefused); }
     // The place past the last block of a space, or no granule for a full space and for a refusal of the kernel.
     [[nodiscard]] FreePlace grow_(std::uint32_t index, std::uint32_t count) noexcept;
-    // The steps of a growth.  Each one is false when the kernel refuses, and the caller has the turn of the space.
-    [[nodiscard]] bool start_space_(std::uint32_t index) noexcept;
+    // The first growth of a space, for a block of the count, and each later one, up to the end of a block.  Each one is
+    // false when the kernel refuses, and the caller has the turn of the space.
+    [[nodiscard]] bool start_space_(std::uint32_t index, std::uint32_t count) noexcept;
     [[nodiscard]] bool open_more_(std::uint32_t index, std::uint32_t end) noexcept;
-    [[nodiscard]] bool open_table_(std::uint32_t index) noexcept;
-    [[nodiscard]] bool open_part_(std::uint64_t offset, std::uint64_t bytes) noexcept;
-    void fill_ahead_(std::uint32_t index) noexcept;
+    // Binds the closed granules of a space to its node and opens them.
+    [[nodiscard]] bool open_granules_(std::uint32_t index, std::uint32_t from, std::uint32_t end) noexcept;
     // Ends the process for an address that begins no block of the bytes.
     [[noreturn, gnu::cold, gnu::noinline]] void refuse_give_(AddressWord first,
                                                              ::foundation::core::ByteCount bytes) const noexcept;
@@ -396,9 +369,8 @@ private:
     void return_step_(PurgeCensus& census) noexcept;
 
     alignas(128)::foundation::core::Atomic<std::uint64_t> state_{kClosed};
-    // The address of the first granule, and the bytes of the granules, or zero before the reservation.
-    ::foundation::core::Atomic<std::uint64_t> first_address_{0U};
-    ::foundation::core::Atomic<std::uint64_t> open_bytes_{0U};
+    // The address of the first granule, or kNoReservation.
+    ::foundation::core::Atomic<std::uint64_t> first_address_{kNoReservation};
     // How the process reads the node of a CPU.
     ::foundation::core::Atomic<std::uint32_t> node_way_{std::uint32_t{0}};
     // The spaces that had a block, one bit for each.

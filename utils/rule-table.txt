@@ -1152,7 +1152,7 @@ witness <foundation/alloc/EpochArena.h> private | foundation::alloc::EpochSlot<i
 # Only a space of the large blocks makes a place of its granules, so a forger
 # with a run gives no block back as a place, and it cannot move the end of a
 # space.
-witness <foundation/alloc/LargeSpace.h> private | foundation::alloc::FreePlace | foundation::alloc::FreePlace{forge::rvalue<foundation::alloc::GranuleRun>()}
+witness <foundation/alloc/LargeSpace.h> private | foundation::alloc::FreePlace | foundation::alloc::FreePlace{forge::rvalue<foundation::alloc::RunSlot>(), forge::rvalue<std::uint32_t>()}
 witness <foundation/alloc/LargeSpace.h> private | foundation::alloc::TopPlace | foundation::alloc::TopPlace{forge::rvalue<foundation::alloc::GranuleRun>()}
 # A Layout keeps its constructor from its two words private.  Its one
 # friend is mint_layout, and its static members of, of_array and of_bytes

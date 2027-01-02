@@ -753,15 +753,12 @@ namespace detail {
 // index past 2^62 loses its two highest bits in the product, and its top alone
 // makes the key too large.  The compare refuses each key of no class, so the mask
 // changes no key.  Complexity: O(1), one compare.
-// A caller with fewer classes gives their count, and a byte past the last one of them has no class then.
-template <std::size_t Classes = kSizeClassCount>
 [[nodiscard]] constexpr ::foundation::core::Option<SizeClass> class_of_last_byte_(std::size_t last) noexcept {
-    static_assert(Classes != 0 && Classes <= kSizeClassCount);
     // The index of the highest bit is 63 less the count of the zeros above it, and
     // the exclusive or gives the same number in one instruction.
     auto const top = static_cast<std::size_t>(63 ^ ::foundation::core::countl_zero(last | (kSmallClassBytes / 2)));
     std::size_t const key = 4 * top + ((last << 2) >> top) - 24;
-    if (key >= Classes) return ::foundation::core::none;
+    if (key >= kSizeClassCount) return ::foundation::core::none;
     return ::foundation::core::Option<SizeClass>::some(SizeClass::of_key(SizeClassKey::mask(key)));
 }
 
@@ -782,19 +779,6 @@ template <std::size_t Classes = kSizeClassCount>
 [[nodiscard]] constexpr ::foundation::core::Option<SizeClass>
 class_of_rounded_bytes(::foundation::core::ByteCount bytes) noexcept {
     return detail::class_of_last_byte_(bytes.raw() - 1);
-}
-
-// The most bytes of a slot that the heap door asks a slab for, and the count of these
-// classes.  A larger block is a large block (foundation/alloc/LargeBlocks.h), and a slab or
-// a span serves it when no space does.
-inline constexpr std::size_t kLargestDoorSlotBytes = std::size_t{128} << 10;
-inline constexpr std::size_t kDoorClassCount = 48;
-
-// The same class for the heap door, or none past kLargestDoorSlotBytes.  Complexity:
-// O(1), one compare.
-[[nodiscard]] constexpr ::foundation::core::Option<SizeClass>
-door_class_of_rounded_bytes(::foundation::core::ByteCount bytes) noexcept {
-    return detail::class_of_last_byte_<kDoorClassCount>(bytes.raw() - 1);
 }
 
 // The bytes of the layout, rounded up to a whole count of its alignment.  The

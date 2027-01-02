@@ -19,7 +19,7 @@
 //                     the same two takes for a block of more than 2 MiB, whose
 //                     bytes read zero
 //   detail::AmbientBlockDoor::take_large(bytes, alignment)
-//                     the same take for more than 128 KiB, from the large blocks first
+//                     the same take for more than 2 MiB, from the large blocks first
 //   detail::AmbientBlockDoor::take_zeroed_large(bytes, alignment)
 //                     a large block whose bytes read zero, or the address 0
 //                     when the large blocks do not serve it
@@ -29,7 +29,7 @@
 //   detail::AmbientBlockDoor::release(first, bytes)
 //                     the block back to its heap or to its span source
 //   detail::AmbientBlockDoor::release_large(first, bytes)
-//                     the same release for more than 128 KiB, also of a large block
+//                     the same release for more than 2 MiB, also of a large block
 //   detail::AmbientBlockDoor::take_of_address(bytes), release_address(first)
 //                     the take and the release of a block that goes back by its
 //                     address alone (the blocks of an address)
@@ -43,31 +43,19 @@
 //   of its alignment (rounded_bytes_of of foundation/alloc/Layout.h).  The
 //   release takes the same count.  So the two name one size class, and the
 //   block holds the alignment of the layout with no word of it at the door.
-//     to 128 KiB a slot of the class, from the bin of the heap of the calling
+//     to 2 MiB   a slot of the class, from the bin of the heap of the calling
 //                thread, at an alignment that divides the bytes
 //     to 1 GiB   a large block of a space of the process, at 64 KiB
 //                (foundation/alloc/LargeBlocks.h)
 //     past it    a span of the source of the process, at 2 MiB, the largest
 //                alignment of a layout (foundation/alloc/Spans.h)
-//   A layout with an alignment of more than 64 KiB, and a block that no space serves,
-//   take a slot of up to 2 MiB or a span.  The take of a large block thus needs the
-//   alignment, and the release needs only the address.
+//   A layout of more than 2 MiB with an alignment of more than 64 KiB, and a block that no
+//   space serves, take a span.  The take of a large block thus needs the alignment, and the
+//   release needs only the address.
 //   A slot, a large block and a span each hold the bytes of their last owner, and
 //   the plain takes write none of them.  For bytes that read zero, the caller
 //   clears a slot.  A large block and a span know which of their bytes can be old, so
 //   their zeroed takes clear those alone.
-//
-// Kept block
-//   A thread keeps the large block that it gave last, when the block has at most 2 MiB.  Its next take of a block with
-//   the same count of granules gets it, with no turn of a space.  The next block that it gives takes the place, and the
-//   kept one then goes back to its space.  So a thread that gives a block and takes one of the same size, again and
-//   again, needs no turn at all.
-//   A kept block is no part of a hole, so no other take can use it.  A thread keeps one block, and it goes back at the
-//   next turn of the idle bins, which each kIdleBinPeriod-th slow path of the heap runs, and at the end of the thread
-//   (the idle bins of foundation/alloc/HeapState.h).  A thread that sleeps before that turn holds at most 2 MiB.
-//   A thread with no heap keeps none.
-//   The record of the block tells that it is kept, so a second release of it ends the process.  In a child of a fork, the
-//   kept block of each other thread stays with its heap, as the blocks of its bins do.
 //
 // Release
 //   A slot of the heap of the calling thread goes into the bin of its class,
@@ -89,7 +77,7 @@
 //   Foreign code can hold a block and know only its address, such as the allocator hook of PyTorch.  The allocator then
 //   finds the bytes itself:
 //     a slot          the record of its slab has the class (the class of an address of foundation/alloc/Metadata.h)
-//     a large block   the record of its first granule has the count of its granules (foundation/alloc/LargeSpace.h)
+//     a large block   its record has the count of its granules (foundation/alloc/LargeSpace.h)
 //     a span          no record has its bytes.  So the take asks for 64 bytes more, writes the bytes of the span and a
 //                     mark there, and gives the address after them
 //   A slot and a large block come from the plain take.  A span of a plain take ends the process at a release by its
@@ -157,22 +145,11 @@ inline constexpr std::size_t kSpanFrontBytes = 64;
 // whose bin or envelope is full, a large block and a span.  The third one answers for an address outside of the window
 // of the calling thread.  src/foundation/alloc/AddressBlock.cpp holds the bodies.
 [[nodiscard, gnu::cold, gnu::noinline]] AddressWord take_of_address_cold_(::foundation::core::ByteCount bytes) noexcept;
-// The same take for bytes past kLargestDoorSlotBytes, which asks the large blocks first.  A program calls it for each
+// The same take for bytes past kLargestSlotBytes, which asks the large blocks first.  A program calls it for each
 // large block, so it has no mark for cold code.
 [[nodiscard, gnu::noinline]] AddressWord take_large_of_address_(::foundation::core::ByteCount bytes) noexcept;
 [[gnu::cold, gnu::noinline]] void release_address_cold_(AddressWord first) noexcept;
 [[nodiscard, gnu::cold, gnu::noinline]] bool holds_address_(AddressWord first) noexcept;
-
-// The granules of the largest block that a thread keeps: 2 MiB (the kept block).
-inline constexpr std::uint32_t kMostKeptGranules = 32;
-
-// The release that a block still needs after AmbientBlockDoor::try_release.
-enum class ReleaseNeed : std::uint8_t {
-    // The slot went back.
-    none,
-    release_slot,
-    release_large,
-};
 
 // The door of the ambient blocks to the raw doors of a HeapState and to the
 // span source of the process.  It gives and takes raw words, so it is in
@@ -193,31 +170,22 @@ public:
         return current_front().allocate<RefusedBlock::gives_null>(
             ::foundation::core::Option<SizeClass>{size_class}.expect("the test above found a class"));
     }
-    // The same for bytes past kLargestDoorSlotBytes at the alignment of their layout: a large block, or the block of
-    // take when no space serves the bytes.  Complexity: the take of a space (foundation/alloc/LargeBlocks.h).
+    // The same for bytes past kLargestSlotBytes at the alignment of their layout: a large block, or the span of take when
+    // no space serves the bytes.  Complexity: the take of a space (foundation/alloc/LargeBlocks.h).
     [[nodiscard, gnu::always_inline]] static AddressWord take_large(::foundation::core::ByteCount bytes,
                                                                     std::size_t alignment) noexcept {
         if (alignment <= kGranuleBytes) [[likely]] {
-            AddressWord const block = try_take_large(bytes);
+            AddressWord const block = process_large_blocks.take(bytes);
             if (block != AddressWord{0}) [[likely]]
                 return block;
         }
         return take(bytes);
     }
-    // The large block of the bytes alone, or the address 0 when no space serves them: the kept block of the thread, or a
-    // block of a space.  Complexity: O(1) for the kept block, and else the take of a space.
-    [[nodiscard, gnu::always_inline]] static AddressWord try_take_large(::foundation::core::ByteCount bytes) noexcept {
-        GranuleRun const kept = take_out_kept_(bytes);
-        return kept.is_empty() ? process_large_blocks.take(bytes) : process_large_blocks.take_kept(kept);
-    }
     // A large block whose bytes read zero, or the address 0 when no space serves the bytes.  The caller then asks for a
-    // slot or for a zeroed span.  Complexity: the same take, and one write over the old bytes.
+    // zeroed span.  Complexity: the same take, and one write over the old bytes.
     [[nodiscard]] static AddressWord take_zeroed_large(::foundation::core::ByteCount bytes,
                                                        std::size_t alignment) noexcept {
-        if (alignment > kGranuleBytes) return AddressWord{0};
-        GranuleRun const kept = take_out_kept_(bytes);
-        return kept.is_empty() ? process_large_blocks.take_zeroed(bytes)
-                               : process_large_blocks.take_kept_zeroed(kept, bytes);
+        return alignment > kGranuleBytes ? AddressWord{0} : process_large_blocks.take_zeroed(bytes);
     }
 
     // The same block as from take, or the refusal of the take, for the cold path of a
@@ -252,19 +220,11 @@ public:
         return take_zeroed_block_span_(bytes);
     }
 
-    // The release of a slot that needs no cold step (try_release_any of
-    // foundation/alloc/HeapState.h).  For each other block it changes nothing, and
-    // it names the release that the caller must call.  Complexity: O(1).
-    [[nodiscard, gnu::always_inline]] static ReleaseNeed try_release(AddressWord first,
-                                                                     ::foundation::core::ByteCount bytes) noexcept {
-        ::foundation::core::Option<SizeClass> const size_class = door_class_of_rounded_bytes(bytes);
-        if (size_class.is_none()) [[unlikely]] {
-            return ReleaseNeed::release_large;
-        }
-        bool const is_released = HeapState::try_release_any(
-            current_front(), ::foundation::core::Option<SizeClass>{size_class}.expect("the test above found a class"),
-            first);
-        return is_released ? ReleaseNeed::none : ReleaseNeed::release_slot;
+    // The release of a slot of the class that needs no cold step (try_release_any of
+    // foundation/alloc/HeapState.h).  It gives false for each other block and changes
+    // nothing then, and the caller calls release for the same block.  Complexity: O(1).
+    [[nodiscard, gnu::always_inline]] static bool try_release(AddressWord first, SizeClass size_class) noexcept {
+        return HeapState::try_release_any(current_front(), size_class, first);
     }
 
     // The block at first back to its heap or to its span source (the release).
@@ -280,38 +240,20 @@ public:
                                ::foundation::core::Option<SizeClass>{size_class}.expect("the test above found a class"),
                                first);
     }
-    // The same for bytes past kLargestDoorSlotBytes: the address tells if the block is a large one.  Complexity: the give
-    // of a space.
+    // The same for bytes past kLargestSlotBytes: the address tells if the block is a large one.  Complexity: the give of a
+    // space.
     [[gnu::always_inline]] static void release_large(AddressWord first, ::foundation::core::ByteCount bytes) noexcept {
         // The writes of a large block push the heap of the thread out of the caches, with the tables of its address.
         // The heap is the next thing that the thread asks for, so its page comes beside this give.
-        HeapFront& front = current_front();
-        ::foundation::core::prefetch<::foundation::core::PrefetchAccess::read, 3>(front);
-        GranuleRun const run = process_large_blocks.run_to_give(first, bytes);
-        if (run.is_empty()) [[unlikely]] {
+        ::foundation::core::prefetch<::foundation::core::PrefetchAccess::read, 3>(current_front());
+        if (!process_large_blocks.try_give(first, bytes)) [[unlikely]]
             release(first, bytes);
-            return;
-        }
-        give_large(front, run);
-    }
-    // A large block of the calling thread, whose front the caller has: the thread keeps it, and the block that it kept
-    // before goes back to its space (the kept block).  Complexity: O(1) with none kept before, and else the give of a
-    // space.
-    [[gnu::always_inline]] static void give_large(HeapFront& front, GranuleRun run) noexcept {
-        if (run.count > kMostKeptGranules || is_sentinel(front)) {
-            process_large_blocks.give(run);
-            return;
-        }
-        GranuleRun const before = run_of_kept_(front.kept_large_());
-        process_large_blocks.keep(run);
-        front.set_kept_large_(__builtin_bit_cast(KeptLarge, run));
-        if (!before.is_empty()) process_large_blocks.give(before);
     }
 
     // The take of a block that goes back by its address alone, or the address 0 for a refusal, and the release of such a
     // block (the blocks of an address).
     [[nodiscard, gnu::always_inline]] static AddressWord take_of_address(::foundation::core::ByteCount bytes) noexcept {
-        ::foundation::core::Option<SizeClass> const size_class = door_class_of_rounded_bytes(bytes);
+        ::foundation::core::Option<SizeClass> const size_class = class_of_rounded_bytes(bytes);
         if (size_class.is_none()) [[unlikely]] {
             return take_large_of_address_(bytes);
         }
@@ -358,20 +300,6 @@ public:
             return holds_address_(first);
         }
         return true;
-    }
-
-private:
-    // The kept block of the thread when it has the count of granules for the bytes, or the empty run.  The thread keeps
-    // it no more then.
-    [[nodiscard, gnu::always_inline]] static GranuleRun take_out_kept_(::foundation::core::ByteCount bytes) noexcept {
-        HeapFront& front = current_front();
-        GranuleRun const kept = run_of_kept_(front.kept_large_());
-        if (kept.count != LargeBlocks::granules_of(bytes)) return GranuleRun{};
-        front.set_kept_large_(KeptLarge::none);
-        return kept;
-    }
-    [[nodiscard, gnu::always_inline]] static GranuleRun run_of_kept_(KeptLarge kept) noexcept {
-        return __builtin_bit_cast(GranuleRun, kept);
     }
 };
 

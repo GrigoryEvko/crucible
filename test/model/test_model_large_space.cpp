@@ -1,15 +1,17 @@
 // Each granule of a space of the large blocks has one owner, and an owner sees each write of the owner before it, in
 // each execution of some small programs.
 //
-// The programs call the space of foundation/alloc/LargeSpace.h with a small table of their own.  The bytes of a block
-// are here one plain word for each granule.  So two owners of one granule at the same time are a data race, and so is an
-// owner that does not see the give before its take.  The records are plain words too, apart from the state and the link.
+// The programs call the space of foundation/alloc/LargeSpace.h with a small table of their own.  Each block is a whole count
+// of units of kFewestGranules granules, and its bytes are here one plain word for each unit.  So two owners of one unit at
+// the same time are a data race, and so is an owner that does not see the give before its take.  The records are plain words
+// too, apart from the state and the link.
 //
 //   Two gives of blocks beside each other.  Each thread takes the turn when it is free, and it puts its block onto the
 //   stack when it is not.  Then the space is one hole.
 //   A give beside a take of the same count.  The take gets the place of the block, or a place past the last block.
 //   A give while the turn is busy beside the end of that turn and one more take.
-//   A thread that keeps its block and takes it again beside a give of each neighbor.  No other owner gets the block.
+//   Three gives of blocks beside each other.  The gives of the neighbors read and change the record of a block while its
+//   owner asks it with no turn.
 //   A thread that moves the pages of free granules away beside a take and a give.  No owner has such a granule then.
 //   A step of the purge beside a take and a give of the free block that is due.  The word of a granule becomes zero in
 //   the call of the kernel, and no owner has the granule then.
@@ -40,14 +42,16 @@ using model::expect_failure;
 using model::expect_success;
 
 constexpr alloc::TurnMark kOwnMark = alloc::mark_of_process(0);
-constexpr std::uint32_t kGranules = 32;
-constexpr std::uint32_t kBlock = 3;
-using Granule = ::fixy::Index<kGranules>;
+constexpr std::uint32_t kUnit = alloc::kFewestGranules;
+constexpr std::uint32_t kUnits = 32;
+constexpr std::uint32_t kGranules = kUnits * kUnit;
+constexpr std::uint32_t kBlock = 3 * kUnit;
+using Unit = ::fixy::Index<kUnits>;
 
-// A space with its table, and a word for each granule.
+// A space with its table, and a word for each unit.
 class Program final {
 public:
-    Program() noexcept { space_.start(0, table_.place()); }
+    Program() noexcept { space_.start(GranuleRun{0, kUnit}, table_.place()); }
     Program(Program const&) = delete("the space holds the address of the table");
     Program& operator=(Program const&) = delete("the space holds the address of the table");
 
@@ -71,7 +75,7 @@ public:
                 CRUCIBLE_SPIN_PAUSE;
         if (begun.end == alloc::ShortEnd::placed) {
             alloc::NoOldRuns old{};
-            static_cast<void>(space_.note_frames(LargeSpace::place_of(begun, count), old));
+            static_cast<void>(space_.note_frames(space_.place_of(begun), old));
         } else {
             run = pick(count);
         }
@@ -79,17 +83,16 @@ public:
         return run;
     }
     void give(GranuleRun run) noexcept {
-        if (!space_.holds_block(run)) ::fixy::fatal("the space refused a live block");
-        space_.give_whole(run, kOwnMark);
+        if (!space_.try_give(run, kOwnMark)) ::fixy::fatal("the space refused a live block");
     }
 
     void write(GranuleRun run, std::uint32_t word) noexcept {
-        for (std::uint32_t at = run.first; at != run.end(); ++at)
+        for (std::uint32_t at = run.first; at != run.end(); at += kUnit)
             words_.set(index_(at), word);
     }
     [[nodiscard]] bool holds(GranuleRun run, std::uint32_t word) const noexcept {
         bool is_whole = true;
-        for (std::uint32_t at = run.first; at != run.end(); ++at)
+        for (std::uint32_t at = run.first; at != run.end(); at += kUnit)
             is_whole = is_whole && words_.at(index_(at)) == word;
         return is_whole;
     }
@@ -118,14 +121,14 @@ public:
         space_.end_turn();
     }
 
-    // The frames of two free granules go to a chunk.  The kernel makes the pages read zero with no turn.
+    // The frames of a free unit go to a chunk.  The kernel makes the pages read zero with no turn.
     void move_pages() noexcept {
         if (!space_.try_take_turn(kOwnMark)) return;
         space_.drain();
-        alloc::FreePlace place = space_.take_framed(2);
+        alloc::FreePlace place = space_.take_framed(kUnit);
         space_.end_turn();
         if (place.is_empty()) return;
-        write(GranuleRun{place.first(), 2}, 0);
+        write(GranuleRun{place.first(), kUnit}, 0);
         while (!space_.try_take_turn(kOwnMark))
             CRUCIBLE_SPIN_PAUSE;
         space_.give_unframed(static_cast<alloc::FreePlace&&>(place));
@@ -141,23 +144,23 @@ public:
     }
 
 private:
-    [[nodiscard]] static Granule index_(std::uint32_t granule) noexcept {
-        return Granule::check(granule).expect("a program uses few granules");
+    [[nodiscard]] static Unit index_(std::uint32_t granule) noexcept {
+        return Unit::check(granule / kUnit).expect("a program uses few units");
     }
 
-    // The bits end where the records begin.
+    // The words end where the records begin.
     struct Table final {
-        alloc::GranuleBits bits{};
-        ::fixy::FixedArray<alloc::GranuleRecord, kGranules> records{};
+        ::fixy::FixedArray<alloc::GranuleWord, kGranules / alloc::kGranulesOfWord> words{};
+        ::fixy::FixedArray<alloc::RunRecord, kUnits> records{};
 
         [[nodiscard]] alloc::SpaceTable place() const noexcept {
-            return records.with_element(::fixy::index<0>(), [](alloc::GranuleRecord const& first) noexcept {
+            return records.with_element(::fixy::index<0>(), [](alloc::RunRecord const& first) noexcept {
                 return alloc::SpaceTable::around(first);
             });
         }
     };
     Table table_{};
-    ::fixy::FixedArray<std::uint32_t, kGranules> words_{};
+    ::fixy::FixedArray<std::uint32_t, kUnits> words_{};
     LargeSpace space_{};
 };
 
@@ -195,7 +198,7 @@ void run_give_beside_a_busy_turn(model::Run run) noexcept {
     program.write(block, 1);
     run.threads(
         [&]() noexcept {
-            GranuleRun const first = program.take(kBlock + 1);
+            GranuleRun const first = program.take(kBlock + kUnit);
             GranuleRun const second = program.take(kBlock);
             program.write(first, 3);
             program.write(second, 4);
@@ -205,8 +208,8 @@ void run_give_beside_a_busy_turn(model::Run run) noexcept {
     program.check_end(run, 2);
 }
 
-// The gives of the neighbors read the records of the block while its owner changes them with no turn.
-void run_kept_block_beside_gives(model::Run run) noexcept {
+// The gives of the neighbors change the links of the record of the block while its owner reads the run and the state.
+void run_three_gives(model::Run run) noexcept {
     Program program{};
     GranuleRun const low = program.take(kBlock);
     GranuleRun const block = program.take(kBlock);
@@ -214,12 +217,9 @@ void run_kept_block_beside_gives(model::Run run) noexcept {
     program.write(block, 1);
     run.threads(
         [&]() noexcept {
-            program.space().keep(block);
-            program.space().take_kept(block);
-            run.require(program.holds(block, 1), "a different thread wrote a granule of a kept block");
-            program.write(block, 2);
-            program.space().keep(block);
-            program.space().give_whole(block, kOwnMark);
+            run.require(program.space().block_at(block.first) == block, "the record of a live block names another run");
+            run.require(program.holds(block, 1), "a different thread wrote a granule of a block");
+            program.give(block);
         },
         [&]() noexcept {
             program.give(low);
@@ -234,7 +234,7 @@ void run_kept_block_beside_gives(model::Run run) noexcept {
 void run_purge_beside_a_take(model::Run run) noexcept {
     Program program{};
     GranuleRun const block = program.take(kBlock);
-    GranuleRun const wall = program.take(1);
+    GranuleRun const wall = program.take(kUnit);
     program.write(block, 1);
     program.give(block);
     // The first pass sees the free block, so the next one returns it.
@@ -253,7 +253,7 @@ void run_purge_beside_a_take(model::Run run) noexcept {
 
 void run_purge_beside_a_longer_take(model::Run run) noexcept {
     Program program{};
-    GranuleRun const wall = program.take(1);
+    GranuleRun const wall = program.take(kUnit);
     GranuleRun const block = program.take(kBlock);
     program.give(block);
     program.purge();
@@ -264,7 +264,7 @@ void run_purge_beside_a_longer_take(model::Run run) noexcept {
             program.purge();
         },
         [&]() noexcept {
-            GranuleRun const own = program.take(kBlock + 2);
+            GranuleRun const own = program.take(kBlock + 2 * kUnit);
             program.write(own, 7);
             run.require(program.holds(own, 7), "the kernel took the frame of a live block");
         });
@@ -275,7 +275,7 @@ void run_purge_beside_a_longer_take(model::Run run) noexcept {
 void run_refused_place_beside_a_take(model::Run run) noexcept {
     Program program{};
     GranuleRun const block = program.take(kBlock);
-    GranuleRun const wall = program.take(1);
+    GranuleRun const wall = program.take(kUnit);
     program.give(block);
     for (int pass = 0; pass < 2; ++pass) {
         program.purge();
@@ -294,7 +294,7 @@ void run_refused_place_beside_a_take(model::Run run) noexcept {
 void run_moved_pages_beside_a_take(model::Run run) noexcept {
     Program program{};
     GranuleRun const block = program.take(kBlock);
-    GranuleRun const wall = program.take(1);
+    GranuleRun const wall = program.take(kUnit);
     program.write(block, 1);
     program.give(block);
     run.threads([&]() noexcept { program.move_pages(); },
@@ -327,7 +327,7 @@ int main() {
     expect_success("two gives", run_two_gives);
     expect_success("a give beside a take", run_give_beside_a_take);
     expect_success("a give beside a busy turn", run_give_beside_a_busy_turn);
-    expect_success("a kept block beside gives", run_kept_block_beside_gives);
+    expect_success("three gives", run_three_gives);
     expect_success("a purge beside a take", run_purge_beside_a_take);
     expect_success("a purge beside a longer take", run_purge_beside_a_longer_take);
     expect_success("a refused place beside a take", run_refused_place_beside_a_take);

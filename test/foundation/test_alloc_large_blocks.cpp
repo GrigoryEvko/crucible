@@ -1,8 +1,8 @@
 // The large blocks of the process (foundation/alloc/LargeBlocks.h): the reservation of their spaces, their pages, and
 // a fork in the middle of each step.  test_alloc_large_space.cpp holds the cases of one space alone.
 //
-//   - A block starts at a whole count of 64 KiB, and it takes no page before its first write.  No byte and more than
-//     1 GiB give no block.
+//   - A block starts at a whole count of 64 KiB, and it takes no page before its first write.  Less than 32 granules and
+//     more than 1 GiB give no block.
 //   - A zeroed take reads zero in each byte of a block that an owner wrote, and it writes nothing in a fresh one.
 //   - A block that nobody takes for a whole period gives its pages back, at most 32 MiB in one step.  A block that a
 //     take needs in each period keeps them.  The count of the held memory follows the pages.
@@ -174,9 +174,10 @@ void purge_each_free_granule(TestRunnerCtx const& test) {
 }
 
 void blocks_start_at_granules(TestRunnerCtx const& test) {
-    CRUCIBLE_TEST_ASSERT(test, take(0) == kNoBlock && take(kGiB + 1) == kNoBlock);
+    for (std::size_t const bytes : core::FixedArray<std::size_t, 4>{0, 1, 31 * kGranule, kGiB + 1})
+        CRUCIBLE_TEST_ASSERT(test, take(bytes) == kNoBlock);
     for (std::size_t const bytes :
-         core::FixedArray<std::size_t, 6>{128 * 1024 + 1, 2 * kMiB, 3 * kMiB, 32 * kMiB, 64 * kMiB, kGiB}) {
+         core::FixedArray<std::size_t, 6>{31 * kGranule + 1, 2 * kMiB, 3 * kMiB, 32 * kMiB, 64 * kMiB, kGiB}) {
         alloc::AddressWord const first = take(bytes);
         CRUCIBLE_TEST_ASSERT(test, first != kNoBlock);
         std::uint64_t const before = resident_at(test, first, bytes);
@@ -184,8 +185,9 @@ void blocks_start_at_granules(TestRunnerCtx const& test) {
         CRUCIBLE_TEST_ASSERT(test, second != kNoBlock);
         CRUCIBLE_TEST_ASSERT(test, raw(first) % kGranule == 0 && raw(second) % kGranule == 0);
         CRUCIBLE_TEST_ASSERT(test, raw(second) >= raw(first) + bytes || raw(first) >= raw(second) + bytes);
-        // A take costs no page, and a write costs the page of its bytes, when no block before had that page.
-        CRUCIBLE_TEST_ASSERT(test, resident_at(test, first, bytes) == before);
+        // A take costs no page of the block, and its record and its word can each cost one of the table.  A write costs the
+        // page of its bytes, when no block before had that page.
+        CRUCIBLE_TEST_ASSERT(test, resident_at(test, first, bytes) <= before + 2 * kPageBytes);
         std::uint64_t const empty = resident_at(test, second, bytes);
         write_words(test, second, kPageBytes, kPageBytes, 7);
         std::uint64_t const written = resident_at(test, second, bytes) - empty;
@@ -257,24 +259,25 @@ void idle_block_gives_its_pages_back(TestRunnerCtx const& test) {
 // The exit code of a child on a host that refuses a filter of the system calls.
 constexpr int kNoFilter = 77;
 
-// Each second one of 64 blocks is free, so the first step of the purge stops behind the last one, and the next block then
+// Each second one of 63 blocks is free, so the first step of the purge stops behind the last one, and the next block then
 // takes the last hole.  One block that is free for a pass more ends the walk of that step with a call of the kernel.
 void purge_ends_behind_a_longer_block(TestRunnerCtx const& test) {
     run_child(test, [&test] noexcept {
-        constexpr std::size_t kRuns = 64;
-        constexpr std::size_t kBytes = 3 * kGranule;
+        constexpr std::size_t kRuns = 63;
+        constexpr std::size_t kGranules = 35;
+        constexpr std::size_t kBytes = kGranules * kGranule;
         // The steps of a period that ends.  A period with no end takes more.
         constexpr std::size_t kMostSteps = 100;
         core::FixedArray<alloc::AddressWord, kRuns> blocks{};
         for (core::Index<kRuns> const at : core::IndexRange<kRuns>{})
             blocks.set(at, take(kBytes));
-        give(test, blocks.at(core::Index<kRuns>::mask(1)), kBytes);
+        give(test, blocks.at(core::index<0>()), kBytes);
         static_cast<void>(TestPurger::run_period());
         for (core::Index<kRuns> const at : core::IndexRange<kRuns>{})
-            if (at.raw() % 2 == 1 && at.raw() != 1) give(test, blocks.at(at), kBytes);
-        CRUCIBLE_TEST_ASSERT(test, TestPurger::step().census.purged_granules.raw() == 3);
-        alloc::AddressWord const longer = take(9 * kGranule);
-        CRUCIBLE_TEST_ASSERT(test, longer == blocks.at(core::Index<kRuns>::mask(kRuns - 1)));
+            if (at.raw() % 2 == 0 && at.raw() != 0) give(test, blocks.at(at), kBytes);
+        CRUCIBLE_TEST_ASSERT(test, TestPurger::step().census.purged_granules.raw() == kGranules);
+        alloc::AddressWord const longer = take(3 * kBytes);
+        CRUCIBLE_TEST_ASSERT(test, longer == blocks.at(core::index<kRuns - 1>()));
         std::size_t steps = 1;
         while (steps < kMostSteps && TestPurger::step().progress == alloc::PurgeProgress::carried)
             ++steps;
@@ -502,20 +505,20 @@ void give_named(TestRunnerCtx const& test, NamedBlock const& block) noexcept {
     give(test, block.first, block.bytes);
 }
 
-// The free blocks at the end of the space are one hole of 71 granules, and the list of its count begins with one of 64.
-// So the list does not show the hole that serves 66 granules.
+// The free blocks at the end of the space are one hole of 575 granules, and the list of its count begins with one of 512.
+// So the list does not show the hole that serves 534 granules.
 void live_blocks_share_no_granule(TestRunnerCtx const& test) {
     run_child(test, [&test] noexcept {
-        NamedBlock const short_one = take_named(test, 64, 1);
-        NamedBlock const wall = take_named(test, 5, 2);
-        NamedBlock const low = take_named(test, 67, 3);
-        NamedBlock const small = take_named(test, 4, 4);
+        NamedBlock const short_one = take_named(test, 512, 1);
+        NamedBlock const wall = take_named(test, 50, 2);
+        NamedBlock const low = take_named(test, 535, 3);
+        NamedBlock const small = take_named(test, 40, 4);
         give_named(test, low);
         give_named(test, small);
         give_named(test, short_one);
-        NamedBlock const first = take_named(test, 66, 5);
-        NamedBlock const second = take_named(test, 4, 6);
-        NamedBlock const third = take_named(test, 90, 7);
+        NamedBlock const first = take_named(test, 534, 5);
+        NamedBlock const second = take_named(test, 40, 6);
+        NamedBlock const third = take_named(test, 600, 7);
         CRUCIBLE_TEST_ASSERT(test, first.first == low.first && census().is_whole && census().blocks == 4);
         for (NamedBlock const& block : core::FixedArray<NamedBlock, 4>{second, third, first, wall})
             give_named(test, block);
@@ -527,12 +530,12 @@ void live_blocks_share_no_granule(TestRunnerCtx const& test) {
 void space_opens_in_pieces(TestRunnerCtx const& test) {
     run_child(test, [&test] noexcept {
         alloc::AddressWord const small = take(3 * kMiB);
-        // The first granule of a space belongs to no block.
-        std::uint64_t const base = raw(small) - kGranule;
+        // The table of the space lies in front of the first block, in the same mapping as the first piece.
+        std::uint64_t const base = raw(small);
         auto const range_at = [&test](std::uint64_t address) noexcept {
             return ::crucible::test::record_of_mapping(test, address).expect("a mapping holds the address").range;
         };
-        CRUCIBLE_TEST_ASSERT(test, range_at(base).first == base && range_at(base).end == base + kPiece);
+        CRUCIBLE_TEST_ASSERT(test, range_at(base).first < base && range_at(base).end == base + kPiece);
         alloc::AddressWord const large = take(200 * kMiB);
         CRUCIBLE_TEST_ASSERT(test, raw(large) == raw(small) + 3 * kMiB);
         // The block needs six more pieces and a part of a seventh one, in one mapping.
@@ -614,9 +617,9 @@ void moved_thread_takes_the_memory_that_it_freed(TestRunnerCtx const& test) {
         auto const take_on = [&test](std::uint32_t node, std::size_t bytes) noexcept {
             return RootTesting::take_large_on(test.cap(), node, core::ByteCount{bytes});
         };
-        give(test, take(kMiB), kMiB);
+        give(test, take(3 * kMiB), 3 * kMiB);
         alloc::AddressWord const first = take_on(kFirstNode, 64 * kMiB);
-        // A second block behind it, so the hole of the first one is not the end of the space.  The free MiB of the node of
+        // A second block behind it, so the hole of the first one is not the end of the space.  The free 3 MiB of the node of
         // this thread covers too little of it.
         alloc::AddressWord const behind = take_on(kFirstNode, 8 * kMiB);
         give(test, first, 64 * kMiB);
@@ -668,7 +671,8 @@ void refused_place_counts_its_pages_again(TestRunnerCtx const& test) {
         give(test, beside, kBytes);
         give(test, wall, kBytes + kGranule);
         purge_each_free_granule(test);
-        CRUCIBLE_TEST_ASSERT(test, resident_at(test, first, kBytes) == 0);
+        // Only the page of the table stays.
+        CRUCIBLE_TEST_ASSERT(test, resident_at(test, first, kBytes) <= kGranule);
     });
     pass(test, "  refused_place_counts_its_pages_again: PASSED\n");
 }
@@ -856,7 +860,7 @@ void churn_blocks(TestRunnerCtx const& test, std::uint64_t name, std::size_t ste
     };
     for (std::size_t step = 0; step < steps; ++step) {
         if (live.size() < kMostLive && draws.next_word() % 3 != 0) {
-            std::size_t const bytes = 128 * 1024 + 1 + draws.next_word() % (std::uint32_t{6} << 20);
+            std::size_t const bytes = 2 * kMiB + 1 + draws.next_word() % (std::uint32_t{6} << 20);
             alloc::AddressWord const block = take(bytes);
             if (block == kNoBlock) {
                 CRUCIBLE_TEST_ASSERT(test, no_space == NoSpace::is_possible);

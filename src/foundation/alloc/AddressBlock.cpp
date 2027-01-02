@@ -87,20 +87,13 @@ void write_front(std::uint64_t span, SpanFront front) noexcept { *__builtin_bit_
 AddressWord take_of_address_cold_(core::ByteCount bytes) noexcept {
     core::Option<SizeClass> const size_class = class_of_rounded_bytes(bytes);
     if (size_class.is_none()) return take_span_of_address(bytes);
-    // The door asks no bin for a class past kLargestDoorSlotBytes, and such a slot can lie in one.
-    SizeClass const found = core::Option<SizeClass>{size_class}.expect("the test above found a class");
-    HeapFront& front = current_front();
-    if (ConstantBlockDoor::holds_block(front, found)) return ConstantBlockDoor::pop(front, found);
     if (is_window_at_reserve_()) return AddressWord{0};
     return AmbientBlockDoor::take(bytes);
 }
 
 AddressWord take_large_of_address_(core::ByteCount bytes) noexcept {
-    AddressWord const block = AmbientBlockDoor::try_take_large(bytes);
-    if (block == AddressWord{0}) [[unlikely]] {
-        return take_of_address_cold_(bytes);
-    }
-    return block;
+    AddressWord const block = process_large_blocks.take(bytes);
+    return block == AddressWord{0} ? take_span_of_address(bytes) : block;
 }
 
 bool holds_address_(AddressWord first) noexcept {
@@ -111,10 +104,7 @@ bool holds_address_(AddressWord first) noexcept {
 
 void release_address_cold_(AddressWord first) noexcept {
     AddressWord const word = strip_tag(first);
-    if (GranuleRun const run = process_large_blocks.run_of_address(word); !run.is_empty()) {
-        AmbientBlockDoor::give_large(current_front(), run);
-        return;
-    }
+    if (process_large_blocks.try_give_address(word)) return;
     offset_in_window(word).match(
         [word](core::ByteCount offset) noexcept {
             AmbientBlockDoor::release(word, slot_bytes(class_of_slot(word, offset)));
