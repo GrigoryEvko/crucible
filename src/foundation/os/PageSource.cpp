@@ -218,9 +218,10 @@ enum class CommitCount : std::uint8_t {
     by_kernel,
 };
 
-// Maps bytes of address space with the protection and the count.
-[[nodiscard]] core::Result<std::uint8_t*, Errno> map_with(std::size_t bytes, int protection,
-                                                          CommitCount count) noexcept {
+// Maps bytes of address space with the protection and the count.  It stays in place in its two callers, so a take of a whole
+// map runs no call for it.
+[[nodiscard]] CRUCIBLE_INLINE core::Result<std::uint8_t*, Errno> map_with(std::size_t bytes, int protection,
+                                                                          CommitCount count) noexcept {
     int const flags = count == CommitCount::none ? kMapPrivateAnonymous | kMapNoReserve : kMapPrivateAnonymous;
     CRUCIBLE_TRY(address,
                  result_of(raw_syscall(key_of<Syscall::mmap>(), Word{}, bytes, protection, flags, kNoFile, 0)));
