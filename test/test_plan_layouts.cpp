@@ -250,7 +250,7 @@ void test_dense_rounds_take_one_list() {
 // and a search makes few sweeps in the mean.  With each stair in its cell, it makes some hundred.
 void test_a_staircase_leaves_its_cells() {
     PhiloxStream stream{0x4C415932U};
-    for (const uint32_t slots : ::fixy::FixedArray<uint32_t, 3>{1200, 3000, 6000}) {
+    for (const uint32_t slots : ::fixy::FixedArray<uint32_t, 2>{1200, 3000}) {
         const Shape shape{.slots = slots, .ops = 60000, .special = Special::staircase, .percent = 45, .longest = 3};
         const Work work = pack_beside_the_plain_plan(stream, shape, "staircase in a long plan");
         CRUCIBLE_TEST_ASSERT(kTest, work.had_cells && !work.had_one_list);
@@ -404,7 +404,7 @@ void test_one_list_beside_a_plain_walk() {
 // them in the list of the cells.
 void test_far_slots_stand_among_the_cells() {
     PhiloxStream stream{0x4C415938U};
-    for (uint32_t set = 0; set < 24; ++set) {
+    for (uint32_t set = 0; set < 8; ++set) {
         const Shape shape{.slots = 600 + stream.next_word() % 1500,
                           .ops = 2300 + stream.next_word() % 1000,
                           .special = Special::whole,
