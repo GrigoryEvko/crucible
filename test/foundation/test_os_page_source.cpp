@@ -1018,6 +1018,13 @@ void test_move_under_a_limit(::fixy::TestRunnerCtx const& test) {
 // The process sets a limit of its data below the bytes that it can write.  The kernel would end the map of the target and
 // refuse each new one, so the door refuses the move before that.
 void test_move_under_a_data_limit(::fixy::TestRunnerCtx const& test) {
+    if constexpr (::crucible::test::kHasMapsOfSanitizer) {
+        static_cast<void>(test);
+        ::foundation::core::report(
+            ::foundation::core::Sink::Err,
+            "a move under a limit of the data: SKIPPED (the sanitizer maps memory of its own)\n");
+        return;
+    }
     ::crucible::test::require_clean_exit(
         test,
         fp::wait(fp::spawn_child(

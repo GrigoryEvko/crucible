@@ -557,13 +557,6 @@ void refused_reservation_gives_no_block(TestRunnerCtx const& test) {
     pass(test, "  refused_reservation_gives_no_block: PASSED\n");
 }
 
-// A sanitizer maps whole counts of 4 GiB for its own records, and each byte of them counts as data of the process.
-#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
-constexpr bool kHasOwnMaps = true;
-#else
-constexpr bool kHasOwnMaps = false;
-#endif
-
 // A process with a limit of its data gives some long blocks back, and then it takes a longer one.  The open granules of the
 // first ones would still count, so the process gets no spaces, and a span gives its bytes back.
 void limited_process_serves_a_block_after_a_burst(TestRunnerCtx const& test) {
@@ -571,21 +564,19 @@ void limited_process_serves_a_block_after_a_burst(TestRunnerCtx const& test) {
         using LineBytes = alloc::BlockBytes<64>;
         CRUCIBLE_TEST_ASSERT(test, ::crucible::test::limit_data_of_process(6 * kGiB));
         CRUCIBLE_TEST_ASSERT(test, take(3 * kMiB) == kNoBlock && !alloc::process_large_blocks.is_open());
-        if constexpr (!kHasOwnMaps) {
-            auto const take_one = [&test] noexcept {
-                return ::foundation::mint_aligned_bytes(test.cap().alloc, LineBytes::constant<kGiB>());
-            };
-            {
-                auto const one = take_one();
-                auto const two = take_one();
-                auto const three = take_one();
-                auto const four = take_one();
-            }
-            for (int period = 0; period < 4; ++period)
-                static_cast<void>(TestPurger::run_period());
-            CRUCIBLE_TEST_ASSERT(
-                test, ::foundation::try_mint_aligned_bytes(test.cap().alloc, LineBytes::constant<3 * kGiB>()).is_ok());
+        auto const take_one = [&test] noexcept {
+            return ::foundation::mint_aligned_bytes(test.cap().alloc, LineBytes::constant<kGiB>());
+        };
+        {
+            auto const one = take_one();
+            auto const two = take_one();
+            auto const three = take_one();
+            auto const four = take_one();
         }
+        for (int period = 0; period < 4; ++period)
+            static_cast<void>(TestPurger::run_period());
+        CRUCIBLE_TEST_ASSERT(
+            test, ::foundation::try_mint_aligned_bytes(test.cap().alloc, LineBytes::constant<3 * kGiB>()).is_ok());
     });
     pass(test, "  limited_process_serves_a_block_after_a_burst: PASSED\n");
 }
@@ -593,12 +584,6 @@ void limited_process_serves_a_block_after_a_burst(TestRunnerCtx const& test) {
 // The kernel refuses each map whose bytes are a whole count of 4 GiB.  Only the reservation of the spaces is such a map, and
 // the maps of a sanitizer.
 void small_address_space_gives_no_block(TestRunnerCtx const& test) {
-    if constexpr (kHasOwnMaps) {
-        static_cast<void>(test);
-        core::report(core::Sink::Err,
-                     "small_address_space_gives_no_block: SKIPPED (a sanitizer maps whole counts of 4 GiB)\n");
-        return;
-    }
     auto const body = [&test] noexcept {
         CRUCIBLE_TEST_ASSERT(test, !alloc::process_large_blocks.is_open());
         if (!::crucible::test::filter_call({.call = ::crucible::test::FilteredSyscall::mmap,
@@ -1685,10 +1670,16 @@ void run_each_case_of_one_thread() noexcept {
                      "(qemu-user ignores the two limits)\n");
     } else {
         refused_reservation_gives_no_block(test);
-        limited_process_serves_a_block_after_a_burst(test);
-        small_address_space_gives_no_block(test);
         limit_of_the_address_space_ends_the_moves(test);
-        limit_of_the_data_ends_the_moves(test);
+        if constexpr (::crucible::test::kHasMapsOfSanitizer) {
+            core::report(core::Sink::Err,
+                         "limited_process_serves_a_block_after_a_burst, small_address_space_gives_no_block and "
+                         "limit_of_the_data_ends_the_moves: SKIPPED (the sanitizer maps memory of its own)\n");
+        } else {
+            limited_process_serves_a_block_after_a_burst(test);
+            small_address_space_gives_no_block(test);
+            limit_of_the_data_ends_the_moves(test);
+        }
     }
     live_blocks_share_no_granule(test);
     purge_ends_behind_a_longer_block(test);

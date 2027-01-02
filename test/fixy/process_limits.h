@@ -13,6 +13,8 @@
 // Data
 //   The kernel counts the bytes of each private map that the process can write.  Past the limit, it refuses each new such
 //   map and each grant of the right to write.  The limit can lie below the bytes of the process.
+//   AddressSanitizer and ThreadSanitizer map memory during the run, and they end a process whose map the kernel refuses.  So
+//   a test sets this limit only where kHasMapsOfSanitizer is false.
 
 #include <fixy/Core.h>
 #include <foundation/Quarantine.h>
@@ -50,6 +52,12 @@ namespace crucible::test {
     limit.rlim_cur = count;
     return ::setrlimit(RLIMIT_NOFILE, &limit) == 0;
 }
+
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+inline constexpr bool kHasMapsOfSanitizer = true;
+#else
+inline constexpr bool kHasMapsOfSanitizer = false;
+#endif
 
 // Limits the bytes that the process can write in its private maps.
 [[nodiscard]] inline bool limit_data_of_process(std::uint64_t bytes) noexcept {
