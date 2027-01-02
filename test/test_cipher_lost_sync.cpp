@@ -5,14 +5,15 @@
 //
 // Named cases
 //   lose_the_shards        The one sync of objects fails in a call of three regions.  The call commits none,
-//                          and no later call does.
+//                          and no later call does.  Each later call tells that the directory is poisoned.
 //   lose_a_shared_shard    Two regions of one call have one shard, and its sync fails.  The call commits none
 //                          of the two, and the next call writes both again.
 //   lose_a_shard_in_turn   The same for the store() of one region: the second store() finds the object, and
 //                          its commit has it on the disk.
 //   lose_the_root          The sync of the root fails in the open.  No commit passes.
 //   lose_the_parent        The open makes the root of the store, and the sync of its parent fails.  No later
-//                          open of that root or of one beneath it passes.
+//                          open of that root or of one beneath it passes, also when another thread makes the root
+//                          in the middle of the open.
 //   fail_one_open          One call to openat2 fails in the open that makes the root, at each place of the open.
 //                          A later open that passes has its root on the disk.
 //   lose_a_session         The sync behind the name of a batch of events fails.  The next persist finds the
@@ -94,14 +95,17 @@ struct Asked {
 };
 using AskedList = ::fixy::FixedList<Asked, 512>;
 
-// The places of the calls to openat2 that fail_one_open tries.  A place past the last call hits nothing.
+// The places of the calls to openat2 that fail_one_open and lose_the_parent try.  A place past the last call hits
+// nothing.
 constexpr std::uint32_t kFailedOpens = 24;
 
 // What a call answered: the count of its commits, and true when the append to the log failed.  The log can then
-// hold commits that the call did not answer, so no call follows.
+// hold commits that the call did not answer, so no call follows.  refusal is the reason of the store for an object
+// that it did not write.
 struct Answer {
     std::size_t committed = 0;
     bool has_append_error = false;
+    ::fixy::Option<StoreError> refusal{};
 };
 
 [[nodiscard]] bool is_append_error(StoreCommitError error) noexcept {
@@ -112,9 +116,11 @@ struct Answer {
     return cipher.commit_regions(kTest, cipher.mint_open_view(kTest), commits)
         .match([&commits](::fixy::Unit) { return Answer{.committed = commits.size()}; },
                [](crucible::StoreRegionsStop stop) {
-                   const bool is_append = stop.reason.match(
-                       [](StoreError) { return false; }, [](StoreCommitError error) { return is_append_error(error); });
-                   return Answer{.committed = stop.committed, .has_append_error = is_append};
+                   Answer answer{.committed = stop.committed};
+                   stop.reason.match(
+                       [&answer](StoreError reason) { answer.refusal = ::fixy::some(reason); },
+                       [&answer](StoreCommitError error) { answer.has_append_error = is_append_error(error); });
+                   return answer;
                });
 }
 
@@ -139,7 +145,10 @@ struct Answer {
                                                      return false;
                                                  });
                                      },
-                                     [](StoreError) { return false; });
+                                     [&answer](StoreError reason) {
+                                         answer.refusal = ::fixy::some(reason);
+                                         return false;
+                                     });
         if (!goes_on) break;
     }
     return answer;
@@ -307,7 +316,12 @@ template <std::size_t Count>
     const bool is_hit = SyncedDisk::of_process().hits() == 1;
     const Answer again = run.commit(Way::one_call, commits, DiskFaults{});
     const Answer in_turn = run.commit(Way::in_turn, commits, DiskFaults{});
-    return is_hit && lost.committed == 0 && again.committed == 0 && in_turn.committed == 0 && run.wrong() == 0;
+    // The first call tells a sync that failed, and each later one tells that no later try can pass.
+    const bool is_told = lost.refusal == ::fixy::some(StoreError::directory_failed)
+                      && again.refusal == ::fixy::some(StoreError::directory_poisoned)
+                      && in_turn.refusal == ::fixy::some(StoreError::directory_poisoned);
+    return is_hit && lost.committed == 0 && again.committed == 0 && in_turn.committed == 0 && is_told
+        && run.wrong() == 0;
 }
 
 [[nodiscard]] bool lose_a_shared_shard(fs::TemporaryDirectory const& scratch) {
@@ -364,10 +378,19 @@ template <std::size_t Count>
     disk.start(DiskFaults{});
     const bool is_refused_again = open_result(scratch, "store").is_err();
     const bool is_refused_below = open_result(scratch, "store/below").is_err();
+    // An open looks for the longest prefix of its root that is there, and it makes the rest.  Another thread can make
+    // the root after that look.  A look that does not find the root plays this, and the place of its call is one of
+    // the first ones.
+    bool is_refused_after_look = true;
+    for (std::uint32_t nth = 1; nth <= kFailedOpens; ++nth) {
+        disk.start(one_fault(DiskFault{.site = FaultSite::openat2, .nth = nth, .error = Errno::enoent}));
+        is_refused_after_look = is_refused_after_look && open_result(scratch, "store").is_err();
+    }
+    disk.start(DiskFaults{});
     // The make of another root writes its own entry, and the sync after it covers that entry.
     const bool is_other_made = open_result(scratch, "other").is_ok();
     disk.stop();
-    return is_refused && is_refused_again && is_refused_below && is_other_made;
+    return is_refused && is_refused_again && is_refused_below && is_refused_after_look && is_other_made;
 }
 
 // An open whose call nth to openat2 finds no free descriptor, and a second open of the same root.  When the
