@@ -224,6 +224,10 @@ struct Notes final {
 // of at most 64 runs.
 constexpr std::uint64_t kStepSlowPaths = alloc::kHeapTickPeriod + 64 * alloc::kPageSliceGap;
 
+// The class of the blocks of the slow paths.  Its slots are 1 KiB, so its bin holds 16 of them.  A bin
+// of the smallest class holds 128, and then each slow path costs eight times as many takes and releases.
+constexpr alloc::SizeClass kSlowPathClass = alloc::SizeClass::constant<20>();
+
 // The heap of the calling thread, with the raw doors of the engine.
 class TestHeap final {
 public:
@@ -271,46 +275,46 @@ public:
         CRUCIBLE_TEST_ASSERT(test_ctx(), !step_slice(alloc::PageCursor{}, alloc::kWholePageStep).has_rest());
     }
 
-    // Takes and releases blocks of the smallest class until the heap counted count
+    // Takes and releases blocks of kSlowPathClass until the heap counted count
     // more slow paths.  The last releases add at most some more.
     void run_slow_paths(std::uint64_t count) noexcept {
-        alloc::SizeClass const smallest = class_of(1);
         std::uint64_t const target = heap_.ticks().word() + count;
         core::FixedArray<alloc::AddressWord, kSlowPathBlocks> taken{};
         while (heap_.ticks().word() < target) {
             for (core::Index<kSlowPathBlocks> const index : core::IndexRange<kSlowPathBlocks>{}) {
-                taken.set(index, take(smallest));
+                taken.set(index, take(kSlowPathClass));
             }
             for (core::Index<kSlowPathBlocks> const index : core::IndexRange<kSlowPathBlocks>{}) {
-                release(smallest, taken.at(index));
+                release(kSlowPathClass, taken.at(index));
             }
         }
     }
-    // Takes blocks of the smallest class until the heap counted one more slow path.  The heap
+    // Takes blocks of kSlowPathClass until the heap counted one more slow path.  The heap
     // keeps them, because their release could be a second slow path.
     void run_one_slow_path() noexcept {
         std::uint64_t const before = heap_.ticks().word();
         while (heap_.ticks().word() == before)
-            static_cast<void>(kept_.append(take(class_of(1))).expect("few slow paths empty few bins"));
+            static_cast<void>(kept_.append(take(kSlowPathClass)).expect("few slow paths empty few bins"));
     }
     // Keeps a block on each page that run_slow_paths uses, so its work leaves no page free.
     void keep_the_small_pages() noexcept {
-        constexpr std::size_t kBlocksBetween = 64;
+        constexpr std::size_t kBlocksOfPage =
+            (std::size_t{1} << alloc::kPageShift) / alloc::slot_bytes(kSlowPathClass).raw();
         core::FixedArray<alloc::AddressWord, 2 * kSlowPathBlocks> taken{};
         for (core::Index<2 * kSlowPathBlocks> const index : core::IndexRange<2 * kSlowPathBlocks>{})
-            taken.set(index, take(class_of(1)));
+            taken.set(index, take(kSlowPathClass));
         for (core::Index<2 * kSlowPathBlocks> const index : core::IndexRange<2 * kSlowPathBlocks>{}) {
-            if (index.raw() % kBlocksBetween == 0) {
+            if (index.raw() % kBlocksOfPage == 0) {
                 static_cast<void>(kept_.append(taken.at(index)).expect("the list has a place for each block"));
             } else {
-                release(class_of(1), taken.at(index));
+                release(kSlowPathClass, taken.at(index));
             }
         }
         flush();
     }
     void release_kept() noexcept {
         while (kept_.size() != 0)
-            release(class_of(1), kept_.take_last().expect("the list holds a block"));
+            release(kSlowPathClass, kept_.take_last().expect("the list holds a block"));
     }
 
     // Runs slow paths until the last tick is some slow paths ago.  A test with fewer
@@ -337,7 +341,7 @@ public:
     void run_flushed_slow_path() noexcept {
         std::uint64_t const before = heap_.ticks().word();
         heap_.flush_bins();
-        release(class_of(1), take(class_of(1)));
+        release(kSlowPathClass, take(kSlowPathClass));
         CRUCIBLE_TEST_ASSERT(test_ctx(), heap_.ticks().word() == before + 1);
     }
     [[nodiscard]] std::uint64_t count_slow_paths() const noexcept { return heap_.ticks().word(); }
@@ -517,10 +521,8 @@ private:
         });
     }
 
-    // Three bins of the smallest class, so a round of the slow paths refills and
-    // flushes its bin.
-    static constexpr std::size_t kSlowPathBlocks =
-        3 * std::size_t{alloc::bin_capacity(alloc::SizeClass::constant<1>())};
+    // Three bins of the class, so a round of the slow paths refills and flushes its bin.
+    static constexpr std::size_t kSlowPathBlocks = 3 * std::size_t{alloc::bin_capacity(kSlowPathClass)};
     // A count that no round of the slow paths passes.
     static constexpr std::uint64_t kMostRoundPaths = 32;
 
@@ -2105,11 +2107,15 @@ struct SequenceSteps final {
     return hash.value;
 }
 
-// The classes of the blocks of the phase below, from the second one on, so the slow paths
-// of the test use pages of their own.  The ticks between two flips empty each idle bin,
-// which takes at most eight, and give the steps of the heap their slices.
+// The count of the classes of the blocks of the phase below.  The phase leaves the class of the
+// slow paths out, so these use pages of their own.  The ticks between two flips empty each idle
+// bin, which takes at most eight, and give the steps of the heap their slices.
 constexpr std::uint32_t kPhaseClasses = 32;
 constexpr std::uint64_t kPhaseTicks = 10;
+[[nodiscard]] alloc::SizeClass draw_phase_class(std::size_t index) noexcept {
+    std::uint32_t const drawn = 1 + draw_of(index) % kPhaseClasses;
+    return class_of(drawn < kSlowPathClass.number ? drawn : drawn + 1);
+}
 // The pages of the blocks that the slow paths of the test use.
 constexpr std::size_t kSlowPathPages = 3;
 
@@ -2123,7 +2129,7 @@ void ended_phase_goes_back_in_three_flips(TestRunnerCtx const& test) {
         heap.settle();
         notes.uses.count = 0;
         for (std::size_t index = 0; index < kMostBlocks; ++index) {
-            alloc::SizeClass const size_class = class_of(2 + draw_of(index) % kPhaseClasses);
+            alloc::SizeClass const size_class = draw_phase_class(index);
             alloc::AddressWord const block = heap.take(size_class);
             heap.write(size_class, block, stamp_of(index));
             notes.blocks.set(block_at(index), block);
