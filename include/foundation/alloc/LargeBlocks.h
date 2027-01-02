@@ -26,9 +26,11 @@
 //                           ends the process for a release of an address or of a count that names no block
 //
 // Spaces
-//   Each memory node has kSpacesOfNode spaces.  A take asks for the turn of the first one.  When a different thread has
-//   that turn for the whole patience of the take, the take asks the next space.  So a thread that lost its CPU in a turn
-//   stops no take, and one thread alone always uses the first space.  With no hole for the block, the take looks into
+//   Each memory node has kSpacesOfNode spaces, and the node of the first take has the first ones of the reservation.  So a
+//   process on one node has no closed map in front of its blocks.
+//   A take asks for the turn of the first space of its node.  When a different thread has that turn for the whole patience
+//   of the take, the take asks the next space.  So a thread that lost its CPU in a turn stops no take, and one thread
+//   alone always uses the first space.  With no hole for the block, the take looks into
 //   the other spaces of its node that had a block.  Then it looks into the ones of the other nodes, for a hole whose
 //   frames cover at least half of the block, or for such a free end that a growth makes long enough.  So a thread that
 //   the kernel moves to another node uses the memory that it freed, and the process holds it one time.  The purge takes

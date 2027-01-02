@@ -65,8 +65,11 @@
 //   Then the take looks at the list of its count.  The lists hold the holes by their counts, eight lists for each power
 //   of two, and a hole that changes its list comes first.  The first hole of the own list can be too short, and each hole
 //   of a later list is long enough.  The block stands at the start of the hole.
-//   One bit for each list names the ones with a hole.  A give changes a hole more often than a take reads the bits, so a
-//   list that loses its last hole keeps its bit, and the next take that reads the bit clears it.
+//   A give and a take change the count of a hole more often than a take reads the lists, because most takes find a note.  So
+//   the last hole with a new count stays in its earlier list (loose_), and it goes into its own one when another hole
+//   changes or a take reads the lists.  Thus some gives beside each other, and the takes behind them, change no list.  One
+//   bit for each list names the ones with a hole.  A list that loses its last hole keeps its bit, and the next take that
+//   reads the bit clears it.
 //   The lists can hide one hole that is long enough: the own list shows only its first hole, and that one can be too
 //   short, or have a granule of a call.  So the take also asks the hole that ends at the last block of the space.
 //   With no such hole, the block stands past the last one, and it takes the shorter hole that ends there.  Only this take
@@ -418,7 +421,7 @@ private:
 };
 
 // Each function that names no exception is for the thread with the turn.  The size of a space is a power of two, so the place
-// of a space in the list of them is one shift, and each space has one page.
+// of a space in the list of them is one shift, and no space lies in two pages.
 class alignas(2048) LargeSpace final {
 public:
     constexpr LargeSpace() noexcept = default;
@@ -609,6 +612,7 @@ public:
     // longest holes on, with at most kPlacesOfSearch places in all.
     [[nodiscard]] FreePlace take_framed(std::uint32_t count) noexcept {
         if (free_ <= (top() - first_) / 2) return FreePlace{};
+        settle_loose_(records_);
         std::uint32_t places = kPlacesOfSearch;
         for (std::uint32_t word = kListWords; word-- > 0;) {
             for (std::uint64_t rest = filled_.at(ListWord::mask(word)); rest != 0;) {
@@ -727,20 +731,9 @@ private:
     using ListWord = ::foundation::core::Index<kListWords>;
     using NoteIndex = ::foundation::core::Index<kKeptNotes>;
 
-    // The records of the table.  A function copies it, so it reads the address one time and not again behind each atomic
-    // store.
-    class Records final {
-    public:
-        constexpr Records() noexcept = default;
-        constexpr explicit Records(std::uint64_t first) noexcept : first_{first} {}
-
-        [[nodiscard]] CRUCIBLE_INLINE RunRecord& at(RunSlot slot) const noexcept {
-            return *__builtin_bit_cast(RunRecord*,
-                                       first_ + std::uint64_t{static_cast<std::uint32_t>(slot)} * sizeof(RunRecord));
-        }
-
-    private:
-        std::uint64_t first_ = 0;
+    // The address of the first record.  A function hands it on by value, so it reads the member one time and not again
+    // behind each atomic store.
+    enum class Records : std::uint64_t {
     };
 
     // A place for a block: the hole that has it, and its first granule.  With no such place, the hole is none.  The two fit
@@ -771,7 +764,12 @@ private:
         return (high << kBits) + (count >> high);
     }
 
-    [[nodiscard]] CRUCIBLE_INLINE RunRecord& run_(RunSlot slot) const noexcept { return records_.at(slot); }
+    [[nodiscard]] CRUCIBLE_INLINE static RunRecord& record_(Records records, RunSlot slot) noexcept {
+        return *__builtin_bit_cast(RunRecord*,
+                                   static_cast<std::uint64_t>(records)
+                                       + std::uint64_t{static_cast<std::uint32_t>(slot)} * sizeof(RunRecord));
+    }
+    [[nodiscard]] CRUCIBLE_INLINE RunRecord& run_(RunSlot slot) const noexcept { return record_(records_, slot); }
     [[nodiscard]] CRUCIBLE_INLINE GranuleWord& word_at_(std::uint64_t word) const noexcept {
         return *__builtin_bit_cast(GranuleWord*, words_ - word * sizeof(GranuleWord));
     }
@@ -868,7 +866,7 @@ private:
     // Ends the record of a run that went into the run of the heir.  The pass goes on there, and the first granule that it
     // did not look at stays the same.
     CRUCIBLE_INLINE void drop_run_(Records records, RunSlot slot, RunSlot heir) noexcept {
-        RunRecord& gone = records.at(slot);
+        RunRecord& gone = record_(records, slot);
         gone.state.store_release(RunState::none);
         gone.next.store_release(freed_);
         gone.below = heir;
@@ -877,14 +875,14 @@ private:
     }
     // Puts a new record between two neighbors.
     CRUCIBLE_INLINE static void put_beside_(Records records, RunSlot slot, RunSlot below, RunSlot above) noexcept {
-        records.at(slot).below = below;
-        records.at(slot).above = above;
-        records.at(below).above = slot;
-        records.at(above).below = slot;
+        record_(records, slot).below = below;
+        record_(records, slot).above = above;
+        record_(records, below).above = slot;
+        record_(records, above).below = slot;
     }
     // Makes a block of the granules in the record, which has its place between its neighbors.
     CRUCIBLE_INLINE void start_block_(Records records, RunSlot slot, GranuleRun run, std::uint16_t is_warm) noexcept {
-        RunRecord& block = records.at(slot);
+        RunRecord& block = record_(records, slot);
         block.run = run;
         block.is_warm = is_warm;
         block.state.store_release(RunState::live);
@@ -893,42 +891,55 @@ private:
 
     // Puts a hole in front of a list, which is the one of its count.
     CRUCIBLE_INLINE void link_(Records records, RunSlot slot, std::uint32_t list) noexcept {
-        RunRecord& hole = records.at(slot);
+        RunRecord& hole = record_(records, slot);
         RunSlot const after = heads_.at(ListIndex::mask(list));
         hole.next.store_release(after);
         hole.before = RunSlot::none;
         hole.list = ::foundation::core::wrapping_narrow<std::uint16_t>(list);
         heads_.set(ListIndex::mask(list), slot);
         if (after != RunSlot::none) {
-            records.at(after).before = slot;
+            record_(records, after).before = slot;
             return;
         }
         ListWord const word = ListWord::mask(list / 64);
         filled_.set(word, filled_.at(word) | std::uint64_t{1} << list % 64);
     }
     CRUCIBLE_INLINE void unlink_(Records records, RunSlot slot) noexcept {
-        RunRecord const& hole = records.at(slot);
+        if (loose_ == slot) loose_ = RunSlot::none;
+        leave_list_(records, slot);
+    }
+    CRUCIBLE_INLINE void leave_list_(Records records, RunSlot slot) noexcept {
+        RunRecord const& hole = record_(records, slot);
         RunSlot const after = hole.next.load_acquire();
         RunSlot const before = hole.before;
-        if (after != RunSlot::none) records.at(after).before = before;
+        if (after != RunSlot::none) record_(records, after).before = before;
         if (before != RunSlot::none) {
-            records.at(before).next.store_release(after);
+            record_(records, before).next.store_release(after);
             return;
         }
         heads_.set(ListIndex::mask(hole.list), after);
     }
-    // Gives a hole other granules.  It keeps its place in its list when the new count has the same one.
+    // Gives a hole other granules.  It is the loose hole then (the places).
     CRUCIBLE_INLINE void resize_(Records records, RunSlot slot, GranuleRun run) noexcept {
-        RunRecord& hole = records.at(slot);
-        hole.run = run;
-        std::uint32_t const list = list_of_(run.count);
-        if (hole.list == list) return;
-        unlink_(records, slot);
+        record_(records, slot).run = run;
+        if (loose_ == slot) return;
+        settle_loose_(records);
+        loose_ = slot;
+    }
+    // Puts the loose hole into the list of its count.
+    CRUCIBLE_INLINE void settle_loose_(Records records) noexcept {
+        RunSlot const slot = loose_;
+        if (slot == RunSlot::none) return;
+        loose_ = RunSlot::none;
+        std::uint32_t const list = list_of_(record_(records, slot).run.count);
+        if (record_(records, slot).list == list) return;
+        leave_list_(records, slot);
         link_(records, slot, list);
     }
 
     // The first hole of the lists that is long enough, or none (the places).
     [[nodiscard]] CRUCIBLE_INLINE RunSlot find_listed_(std::uint32_t count) noexcept {
+        settle_loose_(records_);
         std::uint32_t const own = list_of_(count);
         RunSlot const head = heads_.at(ListIndex::mask(own));
         if (head != RunSlot::none && run_(head).run.count >= count) return head;
@@ -975,7 +986,7 @@ private:
     // warm as the hole was.  Complexity: O(1).
     [[nodiscard]] CRUCIBLE_INLINE RunSlot cut_(RunSlot slot, GranuleRun place) noexcept {
         Records const records = records_;
-        RunRecord& hole = records.at(slot);
+        RunRecord& hole = record_(records, slot);
         GranuleRun const whole = hole.run;
         std::uint16_t const is_warm = hole.is_warm;
         free_ -= place.count;
@@ -993,8 +1004,8 @@ private:
             resize_(records, slot, GranuleRun{whole.first, place.first - whole.first});
             if (whole.end() != place.end()) {
                 RunSlot const rest = take_record_();
-                put_beside_(records, rest, block, records.at(block).above);
-                RunRecord& behind = records.at(rest);
+                put_beside_(records, rest, block, record_(records, block).above);
+                RunRecord& behind = record_(records, rest);
                 behind.run = GranuleRun{place.end(), whole.end() - place.end()};
                 behind.is_warm = is_warm;
                 behind.state.store_release(RunState::hole);
@@ -1009,12 +1020,12 @@ private:
     // block and each of these holes are.  Complexity: O(1).
     CRUCIBLE_INLINE RunSlot free_run_(RunSlot slot, GranuleRun run, std::uint32_t is_warm) noexcept {
         Records const records = records_;
-        RunRecord& own = records.at(slot);
+        RunRecord& own = record_(records, slot);
         free_ += run.count;
         RunSlot const below = own.below;
         RunSlot const above = own.above;
-        RunRecord& lower = records.at(below);
-        RunRecord& upper = records.at(above);
+        RunRecord& lower = record_(records, below);
+        RunRecord& upper = record_(records, above);
         if (lower.state.load_acquire() == RunState::hole) {
             std::uint32_t count = lower.run.count + run.count;
             RunSlot behind = above;
@@ -1028,7 +1039,7 @@ private:
             }
             lower.is_warm = ::foundation::core::wrapping_narrow<std::uint16_t>(is_warm);
             lower.above = behind;
-            records.at(behind).below = below;
+            record_(records, behind).below = below;
             drop_run_(records, slot, below);
             resize_(records, below, GranuleRun{lower.run.first, count});
             return below;
@@ -1201,6 +1212,8 @@ private:
     std::uint64_t marks_ = 0;
     ::foundation::core::FixedArray<GranuleRun, kKeptNotes> notes_{};
     ::foundation::core::FixedArray<RunSlot, kKeptNotes> note_holes_{};
+    // The hole whose list can be the one of an earlier count, or none (the places).
+    RunSlot loose_ = RunSlot::none;
     ::foundation::core::FixedArray<std::uint64_t, kListWords> filled_{};
     ::foundation::core::FixedArray<RunSlot, kListCount> heads_{};
     ::foundation::core::FixedList<GranuleRun, kRunsOfCall> in_call_{};

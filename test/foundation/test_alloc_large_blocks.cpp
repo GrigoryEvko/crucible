@@ -633,9 +633,10 @@ void moved_thread_takes_the_memory_that_it_freed(TestRunnerCtx const& test) {
         CRUCIBLE_TEST_ASSERT(test, longer == first && census().framed_granules == framed + 8 * kMiB / kGranule);
         give(test, longer, 80 * kMiB);
         purge_each_free_granule(test);
-        // The first block of each node has the same place in the spaces of its node.
+        // The first block of each node has the same place in the spaces of its node.  The order of the nodes depends on the
+        // one of the first take.
         alloc::AddressWord const later = take_on(kSecondNode, 48 * kMiB);
-        CRUCIBLE_TEST_ASSERT(test, raw(later) == raw(first) + kNodeBytes);
+        CRUCIBLE_TEST_ASSERT(test, later != first && (raw(later) - raw(first)) % kNodeBytes == 0);
         give(test, later, 48 * kMiB);
         // These 48 MiB cover less than half of the block.
         alloc::AddressWord const larger = take_on(kFirstNode, 160 * kMiB);

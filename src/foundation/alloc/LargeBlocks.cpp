@@ -475,7 +475,7 @@ LargeSpace::Census LargeSpace::census() const noexcept {
         for (RunSlot slot = heads_.at(list); slot != RunSlot::none; slot = run_(slot).next.load_acquire()) {
             RunRecord const& hole = run_(slot);
             sum.is_whole = sum.is_whole && hole.state.load_acquire() == RunState::hole && hole.before == last
-                        && hole.list == list.raw() && list_of_(hole.run.count) == list.raw();
+                        && hole.list == list.raw() && (slot == loose_ || list_of_(hole.run.count) == list.raw());
             last = slot;
             if (++listed > sum.holes) break;
         }
