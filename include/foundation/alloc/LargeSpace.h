@@ -36,6 +36,11 @@
 //                        frame (the frames for a chunk)
 //     space.start_pass(), space.step_pass(most), space.end_call(refused)
 //                        the parts of the purge (the purge)
+//     space.count_give(run), space.tells_its_own_frames(run), space.note_answer(count, answer)
+//                        the parts of a question about a block before its give (the slots)
+//     space.frames_to_drop(run), space.start_slot(run, dropped)
+//                        the frames that a slot does not keep, and the slot of a block with an exact place
+//     space.end_rooms()  makes holes of the slots, when the kernel opens no more granules
 //
 // Records
 //   A block and a hole have one record each, in a table beside the space.  So no word of a free block lies in its bytes,
@@ -74,8 +79,34 @@
 //   short, or have a granule of a call.  So the take also asks the hole that ends at the last block of the space.
 //   With no such hole, the block stands past the last one, and it takes the shorter hole that ends there.  Only this take
 //   changes the end of the space, and the end only grows (TopPlace).
-//   So the places of one thread alone depend only on the order of its takes and gives, with the exception of the call of
-//   the purge.
+//   So the places of one thread alone depend only on the order of its takes and gives, on the pages that it wrote, and on
+//   the calls of the purge.
+//
+// Slots
+//   A place at the start of a hole is exact: the blocks stand close together.  That is right for a program that writes each
+//   page, because it needs the fewest frames.  For a program that writes only the start of a block, it is wrong.  Each new
+//   start is a page with no frame, so nearly each take costs a page fault, and the old starts keep their frames.
+//   So the space learns for each power of two of the count which part of a block the program writes
+//   (foundation/alloc/BlockHabit.h).  While that part is at most three quarters, a free block becomes a slot.  A slot keeps
+//   its start, joins no hole, and has a room: free granules behind the block, so that also a longer block fits.  These
+//   granules have no frame, so they cost addresses alone.
+//   A take gets the slot whose frames fit the written part best (pick_slot_).  With no slot, it opens a new room past the
+//   last block.  A room of the longest block so far is a power of two, and has at least 128 MiB.  The last quarter of a
+//   space has no long rooms, so the exact places do not run out of addresses.
+//   A question asks the kernel for one page of a block before its give.  The frames of earlier blocks in the same slot
+//   would look like writes of this one, so the space asks only about a block whose slot had no more than the written part
+//   (tells_its_own_frames).  For the same reason, a block with an exact place gives the frames behind its written part back
+//   when it becomes a slot (start_slot).
+//   A program can change.  When its blocks turn full, the next ones get exact places, and the blocks of the time before
+//   die in their slots.  Their frames lie in separate rooms, where the exact places cannot join them.  So such a slot gives
+//   its frames back with its block, and the process holds each block one time.
+//   A record of a slot tells its frames: the granules from its start that some block had (list), and the part that the
+//   program wrote (written).  So a granule of a slot has no bit.
+//   A pass of the purge marks each free slot.  A slot that is free at the next pass too becomes a hole with its whole room,
+//   and its frames go away as the ones of each hole.
+//   A limit of all commits counts the granules of the rooms.  Under such a limit, a room is as long as its first block.
+//   When the kernel opens no more granules, the rooms end: each free slot becomes a hole, and each later block has an exact
+//   place (end_rooms).
 //
 // Frames
 //   Two sets of bits tell the granules with a frame (framed) and the ones that were free at the last pass of the purge
@@ -901,7 +932,8 @@ public:
     }
     // True when a slot can have frames for the exact cut.  For the thread with the turn.
     [[nodiscard]] bool has_full_slots() const noexcept { return has_full_slots_; }
-    // Keeps the block of a take for the question of the next one, and gives the block of the take before it, or none.
+    // Keeps the block of a take for the question of the next one, and gives the block of the take before it, or none.  Only
+    // for an unknown habit.
     [[nodiscard]] GranuleRun swap_sample(GranuleRun run) noexcept {
         ::foundation::core::Atomic<std::uint64_t>& sample = samples_[octave_of(run.count)];
         return __builtin_bit_cast(GranuleRun, sample.exchange_acq_rel(__builtin_bit_cast(std::uint64_t, run)));
@@ -911,6 +943,23 @@ public:
         return question_.load_acquire().is_due(habit(count));
     }
     // False when the give of a block of the count asks nothing and drops no frame.
+    // Keeps the block of a due give for the question of the next take, unless the answer is for this give already: an unknown
+    // habit, and a program that changes.  The owner of the live block calls it.
+    [[nodiscard]] bool try_keep_sample(GranuleRun run) noexcept {
+        QuestionWait const wait = question_.load_acquire();
+        if (wait.is_close() || !habit(run.count).is_known()) return false;
+        sample_.store_release(__builtin_bit_cast(std::uint64_t, run));
+        question_.store_release(wait.after_sample());
+        return true;
+    }
+    // True when the take of a block of the count has a question to ask.
+    [[nodiscard]] CRUCIBLE_INLINE bool has_question(std::uint32_t count) const noexcept {
+        return question_.load_acquire().has_sample() || !habit(count).is_known();
+    }
+    // The kept block, or the empty run when another thread asks about it.
+    [[nodiscard]] GranuleRun take_sample() noexcept {
+        return __builtin_bit_cast(GranuleRun, sample_.exchange_acq_rel(std::uint64_t{0}));
+    }
     // Counts the give of a block, and true when the owner has to look at the block before it (frames_to_drop, start_slot).
     // Two threads can count one give for both, so a question comes a give later then.
     [[nodiscard]] CRUCIBLE_INLINE bool count_give(GranuleRun run) noexcept {
@@ -1649,6 +1698,8 @@ private:
     // The habits of the program, one for each power of two (the slots).
     ::foundation::core::Atomic<QuestionWait> question_{};
     ::foundation::core::Atomic<BlockHabit> habits_[kOctaves]{};
+    // The block of the next question, or the empty run.
+    ::foundation::core::Atomic<std::uint64_t> sample_{std::uint64_t{0}};
     // The last block of each octave while its habit is unknown.
     ::foundation::core::Atomic<std::uint64_t> samples_[kOctaves]{};
     ::foundation::core::FixedArray<RunSlot, kSlotListCount> slot_heads_{};

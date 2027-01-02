@@ -316,7 +316,7 @@ private:
     static constexpr std::uint64_t kSmallKey = 1000;
 
     // From 64 bytes to one byte less than 64 KiB.
-    [[nodiscard]] std::size_t next_small_size_() noexcept { return small_draws_.next_size<10>(); }
+    [[nodiscard]] std::size_t next_small_size_() noexcept { return small_draws_.next_size(MixedSizes{.powers = 10}); }
 
     void run_half_phase_(WorkerPlace const& place, bool takes) noexcept {
         for (std::size_t position = 0; position < share_ / size_; ++position) {

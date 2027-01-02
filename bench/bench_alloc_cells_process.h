@@ -172,6 +172,14 @@ struct Reading final {
 
 // ── Draws ──────────────────────────────────────────────────────────────
 
+// The sizes of a mix.  The least size is a power of two.  The pattern mix has the
+// sizes from 64 bytes to one byte less than 8 MiB.
+struct MixedSizes final {
+    std::size_t least = 64;
+    std::uint32_t powers = 17;
+    std::uint32_t padding = 0;
+};
+
 // The random words of a pattern.  The words of a key are the same in each run.
 class Draws final {
 public:
@@ -184,11 +192,10 @@ public:
         return words_.at(place);
     }
 
-    // A size from 64 bytes to one byte less than 64 bytes times 2^Powers.  Each
-    // power of two in that range starts as many sizes as the others.
-    template <std::uint32_t Powers>
-    [[nodiscard]] std::size_t next_size() noexcept {
-        std::size_t const power = std::size_t{1} << (6 + next() % Powers);
+    // A size from the least one to one byte less than the least one times
+    // 2^powers.  Each power of two in that range starts as many sizes as the others.
+    [[nodiscard]] std::size_t next_size(MixedSizes sizes) noexcept {
+        std::size_t const power = sizes.least << next() % sizes.powers;
         return power + next() % power;
     }
 
@@ -202,12 +209,13 @@ private:
 // stays within a share.  The Place takes, keeps, releases and gives the blocks.
 class MixedBlocks final {
 public:
-    MixedBlocks(std::size_t share, std::uint64_t key) noexcept : draws_{key}, share_{share} {}
+    MixedBlocks(std::size_t share, std::uint64_t key, MixedSizes sizes = {}) noexcept
+        : draws_{key}, sizes_{sizes}, share_{share} {}
 
     // Takes blocks until the share stands.  The last one is the rest of the share,
     // so the live bytes reach it.
     template <class Place>
-    void fill(Place const& place) noexcept {
+    void fill(Place& place) noexcept {
         for (std::size_t bytes = next_size_(); live_ + bytes < share_; bytes = next_size_())
             keep_next_(place, bytes);
         keep_next_(place, share_ - live_);
@@ -216,11 +224,11 @@ public:
     // Keeps a block of the next size, after the give of drawn blocks until the share
     // has room for it.
     template <class Place>
-    void turn_over(Place const& place) noexcept {
+    void turn_over(Place& place) noexcept {
         std::size_t const bytes = next_size_();
         while (live_ + bytes > share_ || count_ == kMostHeld) {
             std::size_t const drawn = draws_.next() % count_;
-            Block block = place.release(drawn);
+            auto block = place.release(drawn);
             --count_;
             if (drawn != count_) place.keep(drawn, place.release(count_));
             live_ -= block.size();
@@ -230,7 +238,7 @@ public:
     }
 
     template <class Place>
-    void empty(Place const& place) noexcept {
+    void empty(Place& place) noexcept {
         while (count_ != 0) {
             --count_;
             place.give(place.release(count_));
@@ -239,17 +247,17 @@ public:
     }
 
 private:
-    // From 64 bytes to one byte less than 8 MiB.
-    [[nodiscard]] std::size_t next_size_() noexcept { return draws_.next_size<17>(); }
+    [[nodiscard]] std::size_t next_size_() noexcept { return draws_.next_size(sizes_); }
 
     template <class Place>
-    void keep_next_(Place const& place, std::size_t bytes) noexcept {
+    void keep_next_(Place& place, std::size_t bytes) noexcept {
         place.keep(count_, place.take(bytes));
         ++count_;
         live_ += bytes;
     }
 
     Draws draws_;
+    MixedSizes sizes_{};
     std::size_t share_ = 0;
     std::size_t count_ = 0;
     std::size_t live_ = 0;
@@ -275,16 +283,24 @@ struct TurnCounts final {
 // Runs a cell of threads in turns (bench_alloc_cells_turns.cpp).
 [[nodiscard]] TurnCounts run_in_turns(Cell const& cell) noexcept;
 
-// The values of the cell of a program of real size.
+// The values of the cell of a program of real size, and of one that writes a part of
+// its blocks.
 struct ProgramCounts final {
-    // The bytes of the pages that some block of the program used.
+    // The bytes of the pages that some block of a program of real size used, and the
+    // resident memory of the other one.
     std::uint64_t peak = 0;
     std::uint64_t mapped_peak = 0;
     std::uint64_t live_peak = 0;
     std::uint64_t mappings = 0;
+    // The page faults, which only the other one gives.
+    std::uint64_t faults = 0;
 };
 
 // Takes and gives the blocks of a program (bench_alloc_cells_programs.cpp).
 [[nodiscard]] ProgramCounts run_program(Cell const& cell) noexcept;
+
+// Takes, writes and gives the blocks of a program that writes a part of them
+// (bench_alloc_cells_writers.cpp).
+[[nodiscard]] ProgramCounts run_writer(Cell const& cell) noexcept;
 
 }  // namespace alloc_cells

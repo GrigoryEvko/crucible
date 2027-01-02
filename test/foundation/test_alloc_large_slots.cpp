@@ -361,9 +361,17 @@ private:
         pushed_ = 0;
     }
 
+    void ask(GranuleRun run) noexcept {
+        space().note_answer(run.count, space().habit(run.count).ask([this, run](std::uint32_t place) noexcept {
+            return has_frame_.at(Granule::mask(run.first + alloc::granule_of_place(place, run.count))) != 0;
+        }));
+    }
     void take(TestRunnerCtx const& test) noexcept {
         std::uint32_t const power = alloc::kFewestGranules << draws_.next_word() % 6;
         std::uint32_t const count = power + draws_.next_word() % power;
+        if (space().has_question(count)) {
+            if (GranuleRun const kept = space().take_sample(); !kept.is_empty()) ask(kept);
+        }
         alloc::OldRuns old{};
         GranuleRun run{};
         bool const is_short = draws_.next_word() % 2 == 0;
@@ -412,10 +420,9 @@ private:
         live_.set(LiveIndex::mask(at), live_.at(LiveIndex::mask(--live_count_)));
         CRUCIBLE_TEST_ASSERT(test, space().holds_block(run));
         if (space().count_give(run)) {
-            if (space().is_question_due(run.count) && space().tells_its_own_frames(run))
-                space().note_answer(run.count, space().habit(run.count).ask([this, run](std::uint32_t place) noexcept {
-                    return has_frame_.at(Granule::mask(run.first + alloc::granule_of_place(place, run.count))) != 0;
-                }));
+            if (space().is_question_due(run.count) && space().tells_its_own_frames(run)
+                && !space().try_keep_sample(run))
+                ask(run);
             GranuleRun const due = space().frames_to_drop(run);
             // The kernel refuses one call of eight.
             bool const is_dropped = !due.is_empty() && draws_.next_word() % 8 != 0;

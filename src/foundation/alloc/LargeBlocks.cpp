@@ -253,7 +253,9 @@ bool LargeBlocks::open_range_() noexcept {
     return true;
 }
 
-void LargeBlocks::ask_about_last_(LargeSpace& space, std::uint32_t count) noexcept {
+void LargeBlocks::ask_before_take_(LargeSpace& space, std::uint32_t count) noexcept {
+    if (GranuleRun const kept = space.take_sample(); !kept.is_empty()) ask_habit_(space, kept);
+    if (space.habit(count).is_known()) return;
     GranuleRun const last = space.swap_sample(GranuleRun{kNoGranule, count});
     if (last.first != kNoGranule) ask_habit_(space, last);
 }

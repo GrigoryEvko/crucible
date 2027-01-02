@@ -53,10 +53,20 @@
 //   least a part of 1 / kGrowthShare of the space, so the count of the mappings stays small.  Two pieces beside each
 //   other have two forms of the same memory policy.  So the kernel keeps them apart, and threads that write into
 //   different pieces change the lock words of different mappings at their page faults.
+//   A program that leaves its blocks empty gets rooms (the slots of foundation/alloc/LargeSpace.h).  A growth then opens
+//   kRoomsOfGrowth rooms at once.  A room costs 1 KiB of the table and half a KiB of the page tables for its 128 MiB.
+//
+// Empty blocks
+//   One give in more than a hundred asks the kernel for a page of its block (mincore), with no turn.  The answer tells
+//   which part of the blocks the program writes, and the places of the later blocks depend on it.
+//   A zeroed block in a slot can have old bytes in each of its pages.  The kernel takes the pages behind the written part
+//   back, which is faster than a clear of them, and the program gets no frame that it does not use.
 //
 // Locked memory
 //   A program can lock its memory with mlockall, and the kernel then gives each page that the process can write a frame.
-//   Such a program thus gets frames for the open granules and for their records alone.
+//   Such a program thus gets frames for the open granules and for their records alone.  Each page of its blocks is there,
+//   so the blocks count as full and get no room.  Only a program that has rooms and locks its memory after that pays for
+//   the granules of these rooms.
 //
 // Refusals
 //   The kernel can have no frame for a page at its first write, as for each block of the C library, and it then ends a
@@ -300,8 +310,8 @@ private:
     // A block for a thread on the node of the group.
     template <class Old>
     [[nodiscard]] CRUCIBLE_INLINE AddressWord take_on_(std::uint32_t group, std::uint32_t count, Old old) noexcept {
-        if (!spaces_[group * kSpacesOfNode].habit(count).is_known()) [[unlikely]]
-            ask_about_last_(spaces_[group * kSpacesOfNode], count);
+        if (spaces_[group * kSpacesOfNode].has_question(count)) [[unlikely]]
+            ask_before_take_(spaces_[group * kSpacesOfNode], count);
         ShortTake const taken = spaces_[group * kSpacesOfNode].take_short(count, own_mark_());
         if (taken.end != ShortEnd::owned) [[unlikely]]
             return take_other_<Old>(group, count, taken, old);
@@ -379,7 +389,8 @@ private:
     // The look at a block before its give: a due question, and the frames that its slot does not keep.
     [[gnu::noinline]] void look_at_block_(LargeSpace& space, GranuleRun run) noexcept {
         if (!space.holds_block(run)) return;
-        if (space.is_question_due(run.count) && space.tells_its_own_frames(run)) [[unlikely]]
+        if (space.is_question_due(run.count) && space.tells_its_own_frames(run) && !space.try_keep_sample(run))
+            [[unlikely]]
             ask_habit_(space, run);
         GranuleRun const due = space.frames_to_drop(run);
         bool const is_dropped = !due.is_empty() && drop_frames_(due);
@@ -389,7 +400,7 @@ private:
     [[nodiscard, gnu::cold, gnu::noinline]] bool drop_frames_(GranuleRun due) noexcept;
     // The same about the last block of the octave, for the next take of it.  That block can be free by now, and its pages
     // still tell what the program wrote.
-    [[gnu::cold, gnu::noinline]] void ask_about_last_(LargeSpace& space, std::uint32_t count) noexcept;
+    [[gnu::cold, gnu::noinline]] void ask_before_take_(LargeSpace& space, std::uint32_t count) noexcept;
     // Lets no later take begin.  Each block can still go back.
     void close_() noexcept { state_.store_release(kRefused); }
     // The place past the last block of a space, or no granule for a full space and for a refusal of the kernel.

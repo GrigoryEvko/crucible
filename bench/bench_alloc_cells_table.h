@@ -95,13 +95,22 @@ enum class Pattern : std::uint8_t {
     // The large blocks of a program of PyTorch, in its own order
     // (bench_alloc_cells_programs.h).  The size is the largest block.  The total is
     // the least memory that the program can have, so a peak beside its total shows
-    // how far the allocator stands from it.  A cell writes no byte: its peak is the
+    // how far the allocator stands from it.  A cell writes few bytes: its peak is the
     // bytes of the pages that the program would write.
     program_resnet_same_size,
     program_resnet_new_sizes,
     program_gpt2_same_length,
     program_gpt2_new_lengths,
     program_bert_new_lengths,
+    // Large blocks of many sizes, from a 64th of the size to less than the size.  A
+    // drawn block goes for each one that needs its room, and the program writes a part
+    // of each block: one word, a tenth, a half, each byte, or each byte of about every
+    // second one and one word of the others (bench_alloc_cells_writers.cpp).
+    writes_word,
+    writes_tenth,
+    writes_half,
+    writes_all,
+    writes_mixed,
 };
 
 // True for the work of threads that take turns.
@@ -114,6 +123,17 @@ enum class Pattern : std::uint8_t {
     return pattern == Pattern::program_resnet_same_size || pattern == Pattern::program_resnet_new_sizes
         || pattern == Pattern::program_gpt2_same_length || pattern == Pattern::program_gpt2_new_lengths
         || pattern == Pattern::program_bert_new_lengths;
+}
+
+// True for a program that writes a part of its blocks.
+[[nodiscard]] constexpr bool writes_a_part(Pattern pattern) noexcept {
+    return pattern == Pattern::writes_word || pattern == Pattern::writes_tenth || pattern == Pattern::writes_half
+        || pattern == Pattern::writes_all || pattern == Pattern::writes_mixed;
+}
+
+// True for a pattern whose work has a runner of its own, with no count of the calls.
+[[nodiscard]] constexpr bool has_own_runner(Pattern pattern) noexcept {
+    return runs_in_turns(pattern) || replays_program(pattern) || writes_a_part(pattern);
 }
 
 // The most blocks that a cell holds.
@@ -256,6 +276,14 @@ consteval void add_programs(CellTable& table) {
     add_cell(table, Pattern::program_bert_new_lengths, 326432256, 924773376);
 }
 
+// The same takes and gives with five written parts.
+consteval void add_writers(CellTable& table) {
+    for (Pattern const pattern :
+         ::fixy::FixedArray<Pattern, 5>{Pattern::writes_word, Pattern::writes_tenth, Pattern::writes_half,
+                                        Pattern::writes_all, Pattern::writes_mixed})
+        add_cell(table, pattern, 256 * kMebibyte, kGibibyte);
+}
+
 [[nodiscard]] consteval CellTable make_cells() {
     CellTable table{};
     add_cell(table, Pattern::start_root, 16, 16);
@@ -264,6 +292,7 @@ consteval void add_programs(CellTable& table) {
     add_sizes_that_change(table);
     add_working_threads(table);
     add_programs(table);
+    add_writers(table);
     return table;
 }
 

@@ -2,20 +2,16 @@
 // program_...).  bench_alloc_cells_programs.h holds their takes and gives.
 //
 // Pages
-//   A program of 20 GiB does not fit on each host, so a cell writes no byte of a
-//   block.  It takes each block from the allocator and marks the pages that the
-//   program would write: each page from the first byte of the block to its last
+//   A program of 20 GiB does not fit on each host, so a cell writes one byte in each
+//   64 KiB of a block.  An allocator that looks which pages the program wrote thus sees
+//   a program that fills its blocks.  The cell takes each block and marks the pages that
+//   the program would write: each page from the first byte of the block to its last
 //   one, with one bit for each page of 4 KiB.  A page that two blocks use one after
 //   the other counts one time.  So the peak is the bytes of all pages that some
 //   block used, which is the resident memory of a program that writes each of its
 //   blocks, while the allocator gives no page back to the kernel.
 //   The count knows no page that goes back.  An allocator that gives pages back
 //   while the program runs has a lower resident memory than the peak here.
-//
-// Address
-//   An UnwrittenBytes gives no address, because a read of its bytes has no value.
-//   The cell needs the number of the address alone, so it reads the word that holds
-//   it.  A block that the cell wrote shows at the start that this is the word.
 //
 // Threads
 //   One thread does the work, as the one thread of the programs did.
@@ -32,34 +28,21 @@
 
 #include "bench_alloc_cells_process.h"
 #include "bench_alloc_cells_table.h"
+#include "bench_alloc_cells_unwritten.h"
 #include "bench_harness.h"
 
 namespace alloc_cells {
 
 namespace {
 
-using Unwritten = ::foundation::UnwrittenBytes<kNatural>;
-
 constexpr std::size_t kPageBytes = 4096;
+constexpr std::size_t kWrittenStep = 64 * kKibibyte;
 constexpr std::size_t kUnitBytes = 2 * kMebibyte;
 constexpr std::size_t kUnitPages = kUnitBytes / kPageBytes;
 constexpr std::size_t kWordPages = 64;
 
 // The most units of 2 MiB that the blocks of a program touch: 64 GiB.
 constexpr std::size_t kMostUnits = std::size_t{1} << 15;
-
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("MEASURE[address-of-unwritten]: a block with no written byte gives no address, and the cell counts its pages")
-// The number of the address of the first byte of a block.
-[[nodiscard]] std::uint64_t address_of(Unwritten const& block) noexcept {
-    std::uint64_t address = 0;
-    __builtin_memcpy(&address, static_cast<void const*>(&block), sizeof(address));
-    return address;
-}
-// The number of the address of the first byte of a written block.
-[[nodiscard]] std::uint64_t address_of(Block const& block) noexcept {
-    return __builtin_bit_cast(std::uintptr_t, &*block.view().begin());
-}
-CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
 // The pages that the blocks of a program used: a table of the units of 2 MiB, each
 // with one bit for each of its pages.  The key of a unit is its number, and the
@@ -139,6 +122,7 @@ public:
     void take(std::size_t bytes) noexcept {
         Unwritten block = ::foundation::mint_aligned_bytes(kCtx.cap().alloc, block_bytes(bytes));
         pages_.mark(address_of(block), bytes);
+        write_each(block, kWrittenStep);
         live_ += bytes;
         live_peak_ = ::fixy::max(live_peak_, live_);
         static_cast<void>(blocks_.exchange(count_, ::fixy::some(std::move(block))));
@@ -185,14 +169,6 @@ void run_turn(ProgramBlocks& blocks, ProgramTurn const& turn) noexcept {
             scale = 1;
         }
     }
-}
-
-// Ends the program when the word that address_of reads is not the address.
-void check_address() noexcept {
-    Unwritten block = ::foundation::mint_aligned_bytes(kCtx.cap().alloc, block_bytes(kSmallBytes));
-    std::uint64_t const address = address_of(block);
-    if (address_of(std::move(block).fill(std::uint8_t{1})) != address)
-        ::fixy::fatal("the first word of a block is not its address");
 }
 
 }  // namespace

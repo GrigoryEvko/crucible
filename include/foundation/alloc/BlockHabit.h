@@ -18,6 +18,8 @@
 //     wait.is_due(habit)        true when the next given block, which has the habit, is one to ask about
 //     wait.is_running()         true when that question is some gives away for each habit
 //     wait.has_agreed()         true after an answer agreed with a habit
+//     wait.after_sample()       the wait after a give kept its block for the question of the next take
+//     wait.has_sample()         true until the answer about that block
 //     wait.after_give()         the wait with one give fewer
 //     wait.after_answer(change, most)
 //                               the wait that the answer sets, which is not longer than most
@@ -37,9 +39,11 @@
 // Waits
 //   A question is a call of the kernel, and it takes as long as some ten takes.  With cold caches it takes ten times longer.
 //   So the wait between two of them counts the gives of the space, for all sizes together, and each answer that agrees
-//   makes it two times longer.  With empty blocks it ends at kMostWait, so fewer than one give in a hundred asks.  With full
+//   makes it two times longer.  With empty blocks it ends at kMostWait, so fewer than one step in a hundred asks.  With full
 //   blocks it ends at kMostWaitOfFull, because the exact places stay good for such a program also when its blocks get
 //   emptier: they have frames then.
+//   A take has more time than a give.  So the give of a block with a known habit only keeps the block (after_sample), and the
+//   next take asks about it.  The pages of a free block still tell what the program wrote.
 //   A program changes as a whole, and the first blocks of a mixed program can be empty by chance.  So after a fuller block
 //   and after a first answer, the next kCloseGives gives are close: each block with a habit of emptier blocks is asked about.
 //   A block with a habit of full ones is not, because many questions find a row of empty blocks by chance too.
@@ -192,20 +196,26 @@ public:
 
     [[nodiscard]] CRUCIBLE_INLINE constexpr bool is_running() const noexcept { return word_ % kOneWait != 0; }
     [[nodiscard]] constexpr bool has_agreed() const noexcept { return word_ / kOneWait % kOneWait != 0; }
+    [[nodiscard]] constexpr bool is_close() const noexcept { return !has_sample() && word_ >= kOneClose; }
     [[nodiscard]] constexpr bool is_due(BlockHabit habit) const noexcept {
-        return !habit.is_known() || (!is_running() && (word_ < kOneClose || !habit.fills_blocks()));
+        return !habit.is_known() || (!is_running() && (!is_close() || !habit.fills_blocks()));
     }
     // A due question stays due, and the close gives end by their count.
     [[nodiscard]] CRUCIBLE_INLINE constexpr QuestionWait after_give() const noexcept {
         if (is_running()) [[likely]]
             return QuestionWait{word_ - 1};
-        return QuestionWait{word_ < kOneClose ? word_ : word_ - kOneClose};
+        return QuestionWait{is_close() ? word_ - kOneClose : word_};
+    }
+    [[nodiscard]] CRUCIBLE_INLINE constexpr bool has_sample() const noexcept { return word_ >= kSample; }
+    // A program that takes no block for the longest wait keeps another one then.
+    [[nodiscard]] constexpr QuestionWait after_sample() const noexcept {
+        return QuestionWait{make_(kMostWaitOfFull, word_ / kOneWait % kOneWait, 0).word_ | kSample};
     }
     [[nodiscard]] constexpr QuestionWait after_answer(HabitChange change, std::uint32_t most) const noexcept {
         std::uint32_t const wait = word_ / kOneWait % kOneWait;
         if (change == HabitChange::learns) return make_(0, 0, kCloseGives);
         if (change == HabitChange::fuller) return make_(0, wait, kCloseGives);
-        if (word_ >= kOneClose) return *this;
+        if (is_close()) return *this;
         if (change == HabitChange::fills) return make_(kMostWait, kMostWait, 0);
         // The wait of a row of emptier blocks is short, and the one of the habit goes on behind it.
         if (change == HabitChange::doubts) return make_(kWaitOfRow, wait, 0);
@@ -217,9 +227,11 @@ public:
     friend constexpr bool operator==(QuestionWait, QuestionWait) noexcept = default;
 
 private:
-    // The gives until the next question, the wait of the last answer that agreed, and the close gives.
+    // The gives until the next question, the wait of the last answer that agreed, the close gives, and the mark of a kept
+    // block.
     static constexpr std::uint32_t kOneWait = 4096;
     static constexpr std::uint32_t kOneClose = kOneWait * kOneWait;
+    static constexpr std::uint32_t kSample = std::uint32_t{1} << 31;
     static constexpr std::uint32_t kFirstWait = 7;
     static constexpr std::uint32_t kWaitOfRow = 3;
 

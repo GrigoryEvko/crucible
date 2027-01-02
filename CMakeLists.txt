@@ -2025,7 +2025,7 @@ add_subdirectory(vessel/torch)
 if(NOT CRUCIBLE_BENCH AND NOT CRUCIBLE_SYNTAX_ONLY AND CMAKE_BUILD_TYPE STREQUAL "Release"
    AND CRUCIBLE_X86_LEVEL STREQUAL "v3")
   add_executable(bench_alloc_cells bench/bench_alloc_cells.cpp bench/bench_alloc_cells_turns.cpp
-                 bench/bench_alloc_cells_programs.cpp)
+                 bench/bench_alloc_cells_programs.cpp bench/bench_alloc_cells_writers.cpp)
   target_link_libraries(bench_alloc_cells PRIVATE crucible)
   set_target_properties(bench_alloc_cells PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bench"
     CRUCIBLE_HAS_NO_MEMORY_HELPER TRUE)
