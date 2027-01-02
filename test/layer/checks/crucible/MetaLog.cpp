@@ -62,6 +62,16 @@ static_assert(sizeof(MetaLog::Producer) == 128 && alignof(MetaLog::Producer) == 
 static_assert(alignof(MetaLog::consumer_state) == 64 && sizeof(MetaLog::consumer_state) == 64);
 static_assert(sizeof(MetaLog::Consumer) == 128 && alignof(MetaLog::Consumer) == 64);
 
+// The facts of a log for its budget: the records of its capacity, in a ring with as many again.  The
+// own pages are the ranges of the two rings, and the heap has the two tables of the turns.
+static_assert(::foundation::alloc::StatesPlacesOfSize<MetaLog> && !::foundation::alloc::StatesPlaces<MetaLog>);
+static_assert(MetaLog::place_facts_of(MetaLog::DEFAULT_BUDGET).places.raw() == MetaLog::DEFAULT_CAPACITY
+              && MetaLog::place_facts_of(MetaLog::DEFAULT_BUDGET).kept_empty.raw() == MetaLog::DEFAULT_CAPACITY);
+static_assert(MetaLog::most_memory_of_budget(MetaLog::DEFAULT_BUDGET).own_pages.raw()
+              == 2 * MetaLog::DEFAULT_BUDGET.raw() + 2 * size_t{MetaLog::TAIL_CAPACITY} * sizeof(ScalarTail)
+                     + (size_t{8} << 20));
+static_assert(MetaLog::most_memory_of_budget(MetaLog::DEFAULT_BUDGET).heap.raw() >= 2 * 4 * (256 + 64));
+
 // The position past a run is the start of the run plus its count.
 inline constexpr ValidMetaAppendCount kThreeRecords =
     ::fixy::mint_refined<ValidMetaAppendCount::predicate_type{}, ValidMetaAppendCount::value_type>(3u);

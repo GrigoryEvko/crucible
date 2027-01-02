@@ -2051,6 +2051,10 @@ public:
         op_history = 7,
         // The windows of that history in the table of the detector.
         window_table = 8,
+        // The records and the tails in the metadata log, which its budget bounds.
+        metadata_log = 9,
+        // The published regions in the region store, which PipelineLimits::region_store bounds.
+        stored_regions = 10,
     };
     // The most messages of a part, and the most memory of them (bound_part of
     // foundation/alloc/Demand.h).
@@ -2058,15 +2062,18 @@ public:
         MessagePart part = MessagePart::trace_ring;
         ::foundation::alloc::PartBound bound{};
     };
-    // The parts of the pipeline whose messages have a bound, in the order of the enumerators.
-    // The compiler makes each number from the types of the channel, of the message and of what
-    // the two stages have in hand.  All rows can be full at one time, so their sum is a bound
-    // too.  A region holds the records of its iteration, and the log bounds these, so the two rows
-    // of the regions state the bound for a log of the largest budget.  With the log of the default
-    // budget, the regions that wait hold at most RegionRowLimit::kSharedRows rows.  These stand in
-    // no row, because no type states their most bytes: the metadata log, the scratch of the build,
-    // the arrays of the packing, the region store and the tensor pool.
-    [[nodiscard]] static ::fixy::FixedArray<PartRow, 9> list_bounded_parts() noexcept;
+    // The parts of the pipeline whose contents have a bound, in the order of the enumerators, for a
+    // program with this budget of its metadata log and these limits.  The compiler makes each number
+    // from the types of the channel, of the message and of what the two stages have in hand.  The
+    // log, the packed region and the region store take their sizes from the two arguments.  All rows
+    // can be full at one time, so their sum is a bound too.
+    //
+    // A region holds the records of its iteration, and the log bounds these.  The row of the regions
+    // that wait states the bound for a log of the largest budget.  With the log of the default budget,
+    // they hold at most RegionRowLimit::kSharedRows rows.  These stand in no row, because no type
+    // states their most bytes: the scratch of the build, the arrays of the packing and the tensor pool.
+    [[nodiscard]] static ::fixy::FixedArray<PartRow, 11> list_bounded_parts(::fixy::ByteCount log_budget,
+                                                                            PipelineLimits const& limits) noexcept;
 
 private:
     // The build stage is the one writer of the two.

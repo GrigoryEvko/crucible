@@ -725,6 +725,16 @@ struct ReservedRingBuild {
 
 }  // namespace detail
 
+// The most bytes of the range of a ring of so many records: the records, less than one huge page
+// before them (the huge pages), and the rest of the last page.  Each page of the range can have a
+// frame, also one of a segment that holds no record, because a huge page reaches into the segments
+// beside its own.
+template <ReservedRingElement T>
+[[nodiscard]] constexpr core::ByteCount most_ring_bytes(core::ElementCount records) noexcept {
+    std::size_t const around = core::strict_mul(core::kHugePageBytes.raw(), std::size_t{2});
+    return core::ByteCount{core::strict_add(core::strict_mul(records.raw(), sizeof(T)), around)};
+}
+
 // Reserves and commits the address space of the ring.  Each count is a power
 // of two by its type, segment is at most capacity, and capacity is at least
 // Least, the bound that each write relies on (the room).  The mint takes the

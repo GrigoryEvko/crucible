@@ -457,6 +457,10 @@ constexpr core::ByteCount kSlotBlock = block_bytes(core::ByteCount{std::size_t{1
 }  // namespace demand_check
 static_assert(bound_part<SlotsWithin<std::uint64_t>>().contents.raw() == 12
               && bound_part<SlotsWithin<std::uint64_t>>().memory == MemoryBound{.heap = kSlotBlock});
+// The map gives the same bytes for a count of slots that only the run knows.
+static_assert(core::SlotMap<std::uint64_t, SlotTag, SlotBrand>::most_block_bytes(
+                  core::Quantity<core::unit::Element, std::uint32_t>{12})
+              == kSlotBlock);
 static_assert(bound_part<SlotsWithin<core::Box<Inner>>, EmptyHand, EmptyHand>().memory.heap.raw()
               == kSlotBlock.raw() + 12 * 896);
 

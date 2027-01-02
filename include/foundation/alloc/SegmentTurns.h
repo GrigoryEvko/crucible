@@ -91,14 +91,17 @@
 #include <foundation/Linear.h>
 #include <foundation/Pinned.h>
 #include <foundation/Platform.h>
+#include <foundation/alloc/Layout.h>
 #include <foundation/contracts/Pre.h>
 #include <foundation/core/AllocTag.h>
+#include <foundation/core/Arithmetic.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/AtomicBitSet.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Compare.h>
 #include <foundation/core/Index.h>
 #include <foundation/core/PowerOfTwo.h>
+#include <foundation/core/Quantity.h>
 #include <foundation/core/Ref.h>
 
 #include <cstddef>
@@ -148,6 +151,11 @@ public:
     // ones.
     [[nodiscard]] static constexpr std::size_t provided_for(std::uint64_t live) noexcept {
         return live + kSpareSegments;
+    }
+
+    // The most bytes of the heap of the table for so many live turns.
+    [[nodiscard]] static constexpr core::ByteCount most_table_bytes(core::ElementCount live) noexcept {
+        return block_bytes(core::ByteCount{core::strict_mul(live.raw(), 2 * sizeof(std::uint32_t))});
     }
 
     // The allocation capability is for the table.  Complexity: O(live + late).

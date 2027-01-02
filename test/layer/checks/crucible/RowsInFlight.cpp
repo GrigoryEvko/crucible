@@ -6,6 +6,7 @@
 #include <crucible/MetaLog.h>
 #include <crucible/TraceRing.h>
 
+#include <cstddef>
 #include <cstdint>
 #include <type_traits>
 
@@ -24,6 +25,13 @@ static_assert(std::uint64_t{kLogOps} * kUsualRecords == MetaLog::DEFAULT_CAPACIT
 static_assert(WorkRowLimit::most_rows.raw() == IterationDetector::MAX_PERIOD);
 static_assert(RegionRowLimit::most_rows.raw() == MetaLog::MAX_CAPACITY
               && RegionRowLimit::most_rows.raw() >= RegionRowLimit::kSharedRows);
+// One region has at most the records of the log of the program, or four rows for each op of the longest
+// iteration when that is more.
+constexpr std::uint32_t kRowsOfLongest = kUsualRecords * IterationDetector::MAX_PERIOD;
+static_assert(RegionRowLimit::most_rows_of_one(MetaLog::DEFAULT_BUDGET).raw()
+              == ::fixy::max(MetaLog::DEFAULT_CAPACITY, kRowsOfLongest));
+static_assert(RegionRowLimit::most_rows_of_one(::fixy::ByteCount{std::size_t{1}}).raw() == kRowsOfLongest);
+static_assert(RegionRowLimit::most_rows_of_one(::fixy::ByteCount{std::size_t{1} << 40}) == RegionRowLimit::most_rows);
 
 // The regions that wait hold the records of one log, or four records for each op when that is more.
 // A region always counts, and the largest one does not pass the most rows of one.

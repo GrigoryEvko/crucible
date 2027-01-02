@@ -110,6 +110,13 @@ struct RegionRowLimit {
     [[nodiscard]] static constexpr uint64_t rows_of(uint64_t ops, uint64_t records) noexcept {
         return ::fixy::min(::fixy::max(ops * kUsualRecords, records), uint64_t{kMostOfOne});
     }
+
+    // The most rows of one region in a program whose log has the budget.  The log holds the records of an
+    // iteration until the build stage built its region.
+    [[nodiscard]] static constexpr ::fixy::ElementCount most_rows_of_one(::fixy::ByteCount log_budget) noexcept {
+        return ::fixy::ElementCount{
+            size_t{rows_of(uint64_t{IterationDetector::MAX_PERIOD}, MetaLog::capacity_of(log_budget))}};
+    }
 };
 
 // A limit of this header, or one of a test in the same form.

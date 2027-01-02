@@ -799,8 +799,10 @@ private:
     static void MakeRegionFn(Input&& in, BgSinkProducerHandle&& out, MakeRegionCtx const& ctx);
 };
 
-// The rows are constants, so a type of a message that loses its bound stops the build here.
-::fixy::FixedArray<BackgroundThread::PartRow, 9> BackgroundThread::list_bounded_parts() noexcept {
+// The rows of the messages are constants, so a type of a message that loses its bound stops the build
+// here.
+::fixy::FixedArray<BackgroundThread::PartRow, 11>
+BackgroundThread::list_bounded_parts(::fixy::ByteCount log_budget, PipelineLimits const& limits) noexcept {
     using ::foundation::alloc::bound_part;
     using ::foundation::alloc::PartBound;
     using detail::bg_pipeline::BuildHand;
@@ -835,23 +837,33 @@ private:
                   "a stage has another count of regions in hand, or the channel has another count of places, so the "
                   "most memory of the pipeline changes with this edit");
     // The publish stage opens the next region only after the publish of the one before it.
-    static constexpr ::fixy::ElementCount one{size_t{1}};
-    static constexpr PartBound packed{.contents = one,
-                                      .memory = {.heap = BuiltRegion::most_arena_bytes(
-                                                     ::fixy::ElementCount{size_t{RegionRowLimit::kMostOfOne}}, one)}};
+    ::fixy::ElementCount const one{size_t{1}};
+    ::foundation::alloc::MemoryBound const of_region{
+        .heap = BuiltRegion::most_arena_bytes(RegionRowLimit::most_rows_of_one(log_budget), one)};
+    PartBound const packed{.contents = one, .memory = of_region};
     static constexpr PartBound held =
         bound_part<::foundation::alloc::PartWithin<PendingOps, detail::bg_pipeline::HeldOpLimit>>();
     static constexpr PartBound history = bound_part<IterationHistory>();
     static constexpr PartBound windows = bound_part<IterationWindowTable>();
-    return ::fixy::FixedArray<PartRow, 9>{PartRow{.part = MessagePart::trace_ring, .bound = ring},
-                                          PartRow{.part = MessagePart::trace_batches, .bound = batches},
-                                          PartRow{.part = MessagePart::build_works, .bound = works},
-                                          PartRow{.part = MessagePart::gathered_ops, .bound = gathered},
-                                          PartRow{.part = MessagePart::built_regions, .bound = regions},
-                                          PartRow{.part = MessagePart::packed_region, .bound = packed},
-                                          PartRow{.part = MessagePart::held_ops, .bound = held},
-                                          PartRow{.part = MessagePart::op_history, .bound = history},
-                                          PartRow{.part = MessagePart::window_table, .bound = windows}};
+    PartBound const log{.contents = MetaLog::place_facts_of(log_budget).places,
+                        .memory = MetaLog::most_memory_of_budget(log_budget)};
+    // A stored region owns its arena, and each other member of it is a link or a number.
+    ::fixy::ElementCount const regions_kept = RegionStore::place_facts_of(limits.region_store).places;
+    PartBound const stored{
+        .contents = regions_kept,
+        .memory = ::foundation::alloc::MemoryBound{.heap = RegionStore::most_block_bytes(limits.region_store)}
+                + of_region.times(regions_kept)};
+    return ::fixy::FixedArray<PartRow, 11>{PartRow{.part = MessagePart::trace_ring, .bound = ring},
+                                           PartRow{.part = MessagePart::trace_batches, .bound = batches},
+                                           PartRow{.part = MessagePart::build_works, .bound = works},
+                                           PartRow{.part = MessagePart::gathered_ops, .bound = gathered},
+                                           PartRow{.part = MessagePart::built_regions, .bound = regions},
+                                           PartRow{.part = MessagePart::packed_region, .bound = packed},
+                                           PartRow{.part = MessagePart::held_ops, .bound = held},
+                                           PartRow{.part = MessagePart::op_history, .bound = history},
+                                           PartRow{.part = MessagePart::window_table, .bound = windows},
+                                           PartRow{.part = MessagePart::metadata_log, .bound = log},
+                                           PartRow{.part = MessagePart::stored_regions, .bound = stored}};
 }
 
 namespace {

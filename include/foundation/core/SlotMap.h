@@ -212,6 +212,7 @@
 #include <foundation/NoObject.h>
 #include <foundation/Platform.h>
 #include <foundation/Transfer.h>
+#include <foundation/alloc/Layout.h>
 #include <foundation/alloc/PlaceFacts.h>
 #include <foundation/core/ArenaTag.h>
 #include <foundation/core/Array.h>
@@ -874,6 +875,11 @@ public:
         };
     }
     static constexpr ::foundation::alloc::NoLoss no_loss = ::foundation::alloc::NoLoss::starter_keeps_content;
+
+    // The most bytes of the heap of the one block of so many slots, with no block of a value.
+    [[nodiscard]] static constexpr ByteCount most_block_bytes(place_size slots) noexcept {
+        return ::foundation::alloc::block_bytes(State::facts::bytes_of(ElementCount{std::size_t{slots.raw()}}));
+    }
 
     // The empty map of no slot.  It holds no storage, and each insert gives
     // Full.

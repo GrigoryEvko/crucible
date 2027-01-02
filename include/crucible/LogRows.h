@@ -74,6 +74,7 @@
 #include <foundation/Linear.h>
 #include <foundation/Platform.h>
 #include <foundation/algebra/lattices/AffinityLattice.h>
+#include <foundation/alloc/PlaceFacts.h>
 #include <foundation/alloc/ReservedRing.h>
 #include <foundation/alloc/SegmentTurns.h>
 #include <foundation/effects/Effect.h>
@@ -144,6 +145,31 @@ public:
     // thread that goes back and forth in less than 8 turns causes no bind, and each other one causes at
     // most one bind in 8 turns.
     static constexpr uint64_t kHomeTurns = 8;
+
+    // The facts of a buffer of capacity rows as a part that holds rows (foundation/alloc/PlaceFacts.h).
+    // The ring has as many rows again, and their segments can keep pages for the next turns.  A full
+    // buffer refuses a run, and the writer still has it.
+    using value_type = T;
+    using place_size = ::fixy::ElementCount;
+    [[nodiscard]] static constexpr ::foundation::alloc::PlaceFacts
+    place_facts_of(::fixy::ElementCount capacity) noexcept {
+        return ::foundation::alloc::PlaceFacts{
+            .places = capacity,
+            .kept_empty = capacity,
+            .order = ::foundation::alloc::EndOrder::first_in_first_out,
+            .when_full = ::foundation::alloc::FullAnswer::refuses,
+        };
+    }
+    static constexpr ::foundation::alloc::NoLoss no_loss = ::foundation::alloc::NoLoss::starter_keeps_content;
+
+    // The most memory of such a buffer: the range of its ring, and the table of its turns.
+    [[nodiscard]] static constexpr ::foundation::alloc::MemoryBound
+    most_memory_of_capacity(::fixy::ElementCount capacity) noexcept {
+        ::fixy::ElementCount const rows{::fixy::strict_mul(capacity.raw(), std::size_t{2})};
+        return ::foundation::alloc::MemoryBound{
+            .heap = Turns::most_table_bytes(::fixy::ElementCount{capacity.raw() / SegmentRows}),
+            .own_pages = ::foundation::alloc::most_ring_bytes<T>(rows)};
+    }
 
     using Run = ::foundation::alloc::RingRun<T, MostRun>;
     // The ring has room for two times the live turns, so as many segments are the most.

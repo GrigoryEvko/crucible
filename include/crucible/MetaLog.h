@@ -302,6 +302,23 @@ struct CRUCIBLE_OWNER MetaLog {
     using RecordRows = detail::MetaRecordRows;
     using TailRows = detail::MetaTailRows;
 
+    // The facts of a log of the budget as a part that holds records (foundation/alloc/PlaceFacts.h).
+    // The producer records an op again that the full log refused, or it leaves the op out, and
+    // refused_ops counts it.
+    using value_type = TensorMeta;
+    using place_size = ::fixy::ByteCount;
+    [[nodiscard]] static constexpr ::foundation::alloc::PlaceFacts place_facts_of(::fixy::ByteCount budget) noexcept {
+        return RecordRows::place_facts_of(::fixy::ElementCount{size_t{capacity_of(budget)}});
+    }
+    static constexpr ::foundation::alloc::NoLoss no_loss = RecordRows::no_loss;
+
+    // The most memory of a log of the budget: the buffer of its records and the one of its tails.
+    [[nodiscard]] static constexpr ::foundation::alloc::MemoryBound
+    most_memory_of_budget(::fixy::ByteCount budget) noexcept {
+        return RecordRows::most_memory_of_capacity(::fixy::ElementCount{size_t{capacity_of(budget)}})
+             + TailRows::most_memory_of_capacity(::fixy::ElementCount{size_t{TAIL_CAPACITY}});
+    }
+
     // The state of the producer lives in its end (fixy/concurrent/SpscEnds.h),
     // on a cache line of its own.  So the line of the producer is never the
     // line of head_ or of tail_, and only the doors of the producer, which

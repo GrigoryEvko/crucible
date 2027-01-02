@@ -415,7 +415,8 @@ static void check_works_in_flight_match_their_bound(publish_rig::Gate& gate, cru
     push_family_a(rig, BACKLOG_ITERS);
     auto running = std::move(stopped).start(::fixy::InitLoadCtx{eff::testing::init()});
 
-    auto const parts = BackgroundThread::list_bounded_parts();
+    auto const parts =
+        BackgroundThread::list_bounded_parts(crucible::MetaLog::DEFAULT_BUDGET, crucible::PipelineLimits{});
     const uint64_t most_works = parts.at(::fixy::index<2>()).bound.contents.raw();
     // Rest: the callback has one region, the channel to the publish stage holds 64 messages, and
     // the build stage has one more in hand.  A work counts as built before the push of its
