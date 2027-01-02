@@ -80,8 +80,6 @@ using WorkerCtx =
 using c::operator""_us;
 using LongSpin = c::SpinFor<10000_us>;
 
-// The count of the objects of one scene and one policy.
-constexpr std::uint32_t kObjects = 2000;
 // The words of the frame that writes over the frame of an object.
 constexpr std::size_t kFrameWords = 512;
 // The exit code of ThreadSanitizer after a report, and the exit code of a test that does not apply.
@@ -95,6 +93,18 @@ enum class Scene : std::uint8_t {
     phaser_of_two_shards,
     request,
 };
+
+// The count of the objects of a scene for one policy.  ThreadSanitizer reports a planted read after the last step of a
+// latch or of a request at one of the first four objects.  A phaser needs up to 1,500, because the read must come
+// beside the end of the scope.  AddressSanitizer reports some of these reads when the frame ended, and each other build
+// sees only a late write.  So the builds with no ThreadSanitizer take few objects.
+[[nodiscard]] constexpr std::uint32_t count_objects_of([[maybe_unused]] Scene scene) noexcept {
+#if defined(__SANITIZE_THREAD__)
+    return scene == Scene::latch || scene == Scene::request ? 64 : 2000;
+#else
+    return 200;
+#endif
+}
 
 // What the thread does after the end of its right.
 enum class AfterRight : std::uint8_t {
@@ -256,10 +266,10 @@ void keep_a_completion_past_its_cell() noexcept {
     outside.join();
 }
 
-// The three policies of one scene, for kObjects objects each.
+// The three policies of one scene, for the same count of objects each.
 template <Scene Object>
 void outlive_each_object() noexcept {
-    for (std::uint32_t turn = 0; turn < kObjects; ++turn) {
+    for (std::uint32_t turn = 0; turn < count_objects_of(Object); ++turn) {
         outlive_an_object<Object, LongSpin>(turn, AfterRight::ends);
         outlive_an_object<Object, c::SpinFor<100_us>>(turn, AfterRight::ends);
         outlive_an_object<Object, c::SpinFor<0_us>>(turn, AfterRight::ends);
