@@ -6634,9 +6634,19 @@ crucible_script_test(NAME plugin_later_calls
 crucible_script_test(NAME plugin_thread_bodies
   COMMAND python3 ${CMAKE_SOURCE_DIR}/utils/bin/guard selftest tests.guard.engines.plugin.test_thread_bodies
           --build-dir ${CMAKE_BINARY_DIR})
+# plugin_linear_steps — random programs with a linear value, such as the end of
+# a channel or the handle of a session, get the same answer from the rule
+# must-consume (utils/tools/quarantine/linear.cpp) and from a model of each
+# path.  The test judges one file with programs of each family, and the step
+# linear-steps of `loop nightly` judges many files and runs the programs of the
+# families with an oracle.  A build with no AddressSanitizer or with no plugin
+# gives 77.
+crucible_script_test(NAME plugin_linear_steps
+  COMMAND python3 ${CMAKE_SOURCE_DIR}/utils/bin/guard selftest tests.guard.engines.plugin.test_linear_steps
+          --build-dir ${CMAKE_BINARY_DIR})
 set_tests_properties(guard_plugin plugin_runner_self_test plugin_witness_self_test
     plugin_declarations_self_test plugin_home_self_test plugin_owners_self_test plugin_moved_use_growth
-    plugin_borrow_programs plugin_later_calls plugin_thread_bodies
+    plugin_borrow_programs plugin_later_calls plugin_thread_bodies plugin_linear_steps
     PROPERTIES LABELS "ci_guard" SKIP_RETURN_CODE 77)
 crucible_plugin_rule_tests(view-escape 2)
 

@@ -383,6 +383,23 @@ STEPS = (
         preset="default",
     ),
     Step(
+        "linear-steps",
+        tiers.Tier.NIGHTLY,
+        (
+            "guard",
+            "selftest",
+            "tests.guard.engines.plugin.test_linear_steps",
+            "--files",
+            "20",
+            "--jobs",
+            "32",
+            BUILD_OPTION,
+        ),
+        "compares the answers of the rule must-consume for 24,000 random programs with linear values with a model of "
+        "each path, and with the oracles of the values",
+        preset="default",
+    ),
+    Step(
         "thread-races",
         tiers.Tier.NIGHTLY,
         (

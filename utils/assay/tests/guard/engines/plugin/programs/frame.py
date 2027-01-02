@@ -150,16 +150,19 @@ THREAD = Sanitizer(
 class Program:
     """One program: its code with @ for its number, and the answers of its model.
 
-    A program with is_stale=True has the fault that its table looks for: a read of an object that ended, or a race.
-    `steps` names its steps in their order, for the report.  `writer` names the function that wrote it, and `draws`
-    holds the choices of this function, for the shrinker.
+    A program with is_stale=True has the fault that its table looks for, such as a read of an object that ended or a race.
+    One with is_silent=True has a fault that its run does not report.
+    `steps` names its steps in their order, for the report.  `faults` names the kinds of its faults, when its model tells
+    them.  `writer` names the function that wrote it, and `draws` holds the choices of this function, for the shrinker.
     """
 
     code: str
     is_stale: bool
     may_refuse: bool = False
+    is_silent: bool = False
     gap: str = ""
     steps: tuple[str, ...] = ()
+    faults: tuple[str, ...] = ()
     helpers: tuple[str, ...] = ()
     writer: str = ""
     draws: tuple[Draw, ...] = ()
@@ -171,7 +174,11 @@ class Program:
 
 @dataclass(frozen=True)
 class Batch:
-    """One source file of programs.  The plugin judges a file with is_judged=True, and one with has_runs=True runs."""
+    """One source file of programs.  The plugin judges a file with is_judged=True, and one with has_runs=True runs.
+
+    `report` is the text that the run of a stale program gives, such as the one of an oracle of the base.  An empty one
+    stands for the report of the sanitizer.
+    """
 
     name: str
     prelude: str
@@ -181,6 +188,7 @@ class Batch:
     others: tuple[str, ...] = ()
     has_runs: bool = True
     is_judged: bool = True
+    report: str = ""
 
     def source(self) -> tuple[str, list[tuple[int, int]]]:
         """Return the text of the file, and the first and the last line of each program."""
@@ -209,9 +217,10 @@ class Answers:
     def failures(self, number: int, program: Program) -> tuple[str, ...]:
         """Return each way in which the answers disagree with the model of the program."""
         found = []
-        if self.stale is not None and (number in self.stale) != program.is_stale:
+        is_reported = program.is_stale and not program.is_silent
+        if self.stale is not None and (number in self.stale) != is_reported:
             found.append("the model tells stale, and the run is right")
-            if not program.is_stale:
+            if not is_reported:
                 found[-1] = "the model tells right, and the run is stale"
         if self.refused is None:
             return tuple(found)
@@ -308,6 +317,11 @@ def run(words: list[str], directory: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(words, cwd=directory, capture_output=True, text=True, check=False, errors="replace")
 
 
+def is_refusal(error: str, text: str) -> bool:
+    """Tell if an error is a refusal with `text`.  A finding of a counted rule is one only when `text` names its kind."""
+    return text in error and ("quarantine: " not in error or text.startswith("quarantine: "))
+
+
 def programs_of_errors(
     lines: Iterable[str], batch: Batch, source: str, spans: Sequence[tuple[int, int]]
 ) -> frozenset[int]:
@@ -328,8 +342,8 @@ def programs_of_errors(
             caller = int(asked[1])
         elif CONTEXT_START.search(line):
             caller = None
-        match = re.search(r":(\d+):\d+: error: (?!quarantine: )(.*)", line)
-        if match and any(text in match[2] for text in batch.refusals):
+        match = re.search(r":(\d+):\d+: error: (.*)", line)
+        if match and any(is_refusal(match[2], text) for text in batch.refusals):
             places = [int(match[1])] if f"{source}:{match[1]}:" in line else []
             places += [caller] if caller is not None else []
             judged = [
@@ -420,7 +434,7 @@ def stale_programs(tools: Tools, batch: Batch, text: str, folder: Path) -> froze
             before.append(line)
             continue
         seen += 1
-        if any(tools.sanitizer.report in one for one in before):
+        if any((batch.report or tools.sanitizer.report) in one for one in before):
             stale.add(int(end[1]))
         elif end[2] != "0":
             raise BatchError(f"program_{end[1]} ends with the status {end[2]}: " + "\n".join(before)[:400])

@@ -1,5 +1,5 @@
-"""The test of the frame of the random programs (programs/), with no compile: the draws, the shrinker, the answers and
-the tables of the later calls and of the thread bodies.
+"""The test of the frame of the random programs (programs/), with no compile: the draws, the shrinker, the answers, the
+tables of the later calls and of the thread bodies, and the walk of the linear values.
 
 `guard selftest tests.guard.engines.plugin.test_program_frame` runs the test.  Exit 0 when each case holds, else 1.
 """
@@ -11,7 +11,7 @@ from collections.abc import Iterator, Sequence
 
 from assay.core import testing
 from assay.tests.guard.engines.plugin import test_borrow_programs as borrow_programs
-from assay.tests.guard.engines.plugin.programs import draws, frame, later_calls, thread_bodies
+from assay.tests.guard.engines.plugin.programs import draws, frame, later_calls, linear_steps, thread_bodies
 
 
 def words_of(source: draws.Draws) -> tuple[str, ...]:
@@ -142,6 +142,10 @@ def error_cases(expect: testing.Expect) -> None:
     for name, lines, programs in table:
         found = frame.programs_of_errors(lines, batch, "programs.cpp", spans)
         expect(f"{name} names the programs {programs}", sorted(found) == programs)
+    counted = frame.Batch("errors", "", (), refusals=("quarantine: unconsumed",))
+    lines = ["programs.cpp:11:3: error: quarantine: unconsumed v0"]
+    found = frame.programs_of_errors(lines, counted, "programs.cpp", spans)
+    expect("a finding of a counted rule is a refusal when the file names its kind", sorted(found) == [0])
     refused = (
         ("an error in a header with no context", [header]),
         ("an error after the context of a different one", [*asked, header, context[0], header]),
@@ -156,6 +160,73 @@ def error_cases(expect: testing.Expect) -> None:
         else:
             is_failure = False
         expect(f"{name} is a failure of the file", is_failure)
+
+
+def step_cases(expect: testing.Expect) -> None:
+    """Check the walk of the linear values: the faults of small programs, for the model and for the two other readers."""
+    step = linear_steps.Step
+    use, close = step(linear_steps.USE, ("v0",)), step(linear_steps.CONSUME, ("v0",))
+    move, last = step(linear_steps.MOVE, ("v0", "v1")), step(linear_steps.CONSUME, ("v1",))
+    refill, opened = step(linear_steps.REFILL, ("v0",)), step(linear_steps.OPEN, ("v1",))
+
+    def path(*blocks: tuple[linear_steps.Step, ...], form: str = linear_steps.IF) -> linear_steps.Step:
+        """Return a path with the blocks."""
+        return step(linear_steps.PATH, text=form, blocks=blocks)
+
+    def loop(*steps: linear_steps.Step, form: str = linear_steps.WHILE) -> linear_steps.Step:
+        """Return a loop over the steps."""
+        return step(linear_steps.LOOP, text=form, blocks=(steps,))
+
+    def leave(kind: str, *steps: linear_steps.Step) -> linear_steps.Step:
+        """Return a way out with the steps."""
+        return step(kind, blocks=(steps,))
+
+    fall, endless = linear_steps.FALL, linear_steps.ENDLESS
+    table: tuple[tuple[str, tuple[linear_steps.Step, ...], tuple[str, ...]], ...] = (
+        ("one consume", (use, close), ()),
+        ("no consume", (use,), ("end of a value that is live",)),
+        ("two consumes", (close, close), ("consume of a value that is gone",)),
+        ("a use after the consume", (close, use), ("use of a value that is gone",)),
+        ("a consume of the new name", (move, last), ()),
+        ("a consume of the old name", (move, last, close), ("consume of a value that is gone",)),
+        ("a new value after the consume", (close, refill, close), ()),
+        ("a new value over a live one", (refill, close), ("new value of a value that is live",)),
+        ("a consume on each path", (path((close,), (move, last)),), ()),
+        ("a consume on one path", (path((close,), ()),), ("end of a value that is live or gone",)),
+        ("a consume in the second case", (path((use,), (close,), form=fall),), ()),
+        ("two cases", (path((close,), (close,), form=fall),), ("consume of a value that is live or gone",)),
+        ("a return with a consume", (leave(linear_steps.RETURN, close), close), ()),
+        ("a return with a live value", (leave(linear_steps.RETURN), close), ("early return of a value that is live",)),
+        ("a consume in a loop", (loop(close, form=linear_steps.DO),), ("consume of a value that is live or gone",)),
+        ("a consume at a break", (loop(leave(linear_steps.BREAK, close)),), ("end of a value that is live or gone",)),
+        ("a consume at the only way out", (loop(leave(linear_steps.BREAK, close), form=endless),), ()),
+        ("a break", (loop(opened, leave(linear_steps.BREAK), last), close), ("break of a value that is live",)),
+        ("a next turn", (loop(opened, leave("continue"), last), close), ("continue of a value that is live",)),
+        ("a wrong step", (step(linear_steps.WRONG, ("v0",)),), ("wrong step",)),
+    )
+    for name, steps, faults in table:
+        found = linear_steps.faults_of(steps, frozenset(), linear_steps.MODEL)
+        expect(f"{name}: the faults are {faults}, and the walk finds {found}", found == faults)
+    views = (linear_steps.MODEL, linear_steps.View(hidden=(linear_steps.MOVE,)), linear_steps.RULE)
+    answers = [bool(linear_steps.faults_of((close, move), frozenset({"v1"}), view)) for view in views]
+    expect("a reader that hides the moves does not tell a move of a value that is gone", answers == [True, False, True])
+    answers = [bool(linear_steps.faults_of((close, close), frozenset({"v0"}), view)) for view in views]
+    expect("the rule does not see a free value", answers == [True, True, False])
+    expect("a free value can end live", not linear_steps.faults_of((), frozenset({"v0"}), linear_steps.MODEL))
+    for count in (0, 2):
+        changed = linear_steps.with_count((loop(close, move), last), close, count)
+        kinds_left = [one.kind for one in linear_steps.each_step(changed)]
+        expect(f"a slip leaves {count} of a consume", kinds_left.count("consume") == count + 1)
+    share = linear_steps.file_of_share(10, 2).programs
+    expect("each program of the share has at most one kind of a fault", all(len(one.faults) < 2 for one in share))
+    kinds = {(one.writer, one.faults) for one in share if one.faults}
+    expect(f"the share has {len(kinds)} kinds of a fault", len(kinds) > 40)
+    for family in linear_steps.FAMILIES:
+        batch = linear_steps.file_of(1, family, 30)
+        again = [linear_steps.write_program(draws.Draws(given=one.draws), family) for one in batch.programs]
+        expect(f"{family.name}: the draws write each program again", list(batch.programs) == again)
+        count = sum(one.is_stale for one in batch.programs)
+        expect(f"{family.name}: the programs are right and faulty, {count} of 30", 0 < count < 30)
 
 
 def body_cases(expect: testing.Expect) -> None:
@@ -223,5 +294,6 @@ def writer_cases(expect: testing.Expect) -> None:
 
 def main(argv: Sequence[str]) -> int:
     """Run the test and return its exit code."""
-    cases = (draw_cases, shrinker_cases, answer_cases, file_cases, error_cases, table_cases, body_cases, writer_cases)
+    frames = (draw_cases, shrinker_cases, answer_cases, file_cases, error_cases)
+    cases = (*frames, table_cases, body_cases, step_cases, writer_cases)
     return testing.run(__name__.removeprefix("assay."), argv, cases)
