@@ -1931,6 +1931,31 @@ error taken_elements src/taken_elements.cpp:111 | this use reads a borrow of thr
 error taken_elements src/taken_elements.cpp:127 | this use reads a borrow of box.owner in view after a call of planted::take_items with a temporary
 error taken_elements src/taken_elements.cpp:135 | this use reads a borrow of box.owner in view after the end of the scope of a temporary
 
+# In the unit taken_borrows a View leaves a class with raw bytes by a door with no body in the unit, and the
+# class ends before the read.  The bytes stand beside a list of Views (68), in a union of the program with the
+# mark counted_slots{} (77), as the elements of a list (86) and in the elements of a list (95).  A View of the
+# elements of a list ends with the list (105), and a View out of a list ends with its own array (116).
+compile taken_borrows src/taken_borrows.cpp must-consume=on
+flag taken_borrows -freflection
+exit taken_borrows fail
+finding taken_borrows quarantine c-array-object src/taken_borrows.cpp:24:32 | room_
+finding taken_borrows proof-routes union src/taken_borrows.cpp:27:48 | union: OwnSlots
+finding taken_borrows quarantine c-array-object src/taken_borrows.cpp:29:10 | elements_
+finding taken_borrows quarantine c-array-object src/taken_borrows.cpp:30:19 | bytes_
+finding taken_borrows quarantine c-array-object src/taken_borrows.cpp:51:32 | bytes
+finding taken_borrows view-escape stale-borrow src/taken_borrows.cpp:68:12 | borrow of store in run after the end of the scope of store
+finding taken_borrows view-escape stale-borrow src/taken_borrows.cpp:77:12 | borrow of store in run after the end of the scope of store
+finding taken_borrows view-escape stale-borrow src/taken_borrows.cpp:86:12 | borrow of store in run after the end of the scope of store
+finding taken_borrows view-escape stale-borrow src/taken_borrows.cpp:95:12 | borrow of store in run after the end of the scope of store
+finding taken_borrows view-escape stale-borrow src/taken_borrows.cpp:105:12 | borrow of numbers in run after the end of the scope of numbers
+finding taken_borrows view-escape stale-borrow src/taken_borrows.cpp:116:12 | borrow of items in run after the end of the scope of items
+error taken_borrows src/taken_borrows.cpp:68 | this use reads a borrow of store in run after the end of the scope of store
+error taken_borrows src/taken_borrows.cpp:77 | this use reads a borrow of store in run after the end of the scope of store
+error taken_borrows src/taken_borrows.cpp:86 | this use reads a borrow of store in run after the end of the scope of store
+error taken_borrows src/taken_borrows.cpp:95 | this use reads a borrow of store in run after the end of the scope of store
+error taken_borrows src/taken_borrows.cpp:105 | this use reads a borrow of numbers in run after the end of the scope of numbers
+error taken_borrows src/taken_borrows.cpp:116 | this use reads a borrow of items in run after the end of the scope of items
+
 # In the unit temporary_borrows a View comes through a temporary Ref and a member of its object, in one
 # expression.  Then the Box of the object gets a new value, after operator-> (26) and after operator* (32), a
 # member of a local gets a new value (39), and the scope of a local ends (48).

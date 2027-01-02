@@ -82,6 +82,14 @@
 //     pointers.  A result that names the state, such as a walk of a list, keeps a place
 //     in the blocks, so the owner is on its route too.
 //
+// Slots of a list
+//     A union of the base with the mark counted_slots{} of foundation/core/ByteMarks.h, such as
+//     ListSlots, holds the elements of a list.  Beside them it has an array of bytes, which no code
+//     reads and which only fills the union.  So that array is no raw block, and the walks leave it
+//     out (only_fills_slots).  A View that leaves a list of Views by value, as take_last() gives it,
+//     then names the run that it named before, and never the list.  The unit taken_borrows of the
+//     control control-live-borrows pins this form.
+//
 // Answers
 //     An answer is a set of TYPE_UID values, which no collection reuses.  The
 //     family keeps an answer for the unit when the walk read each part of each
@@ -465,10 +473,27 @@ bool visit_owner_arguments(tree type, Visit visit) {
     return true;
 }
 
+// True when the array of bytes FIELD of the union TYPE only fills the slots of the elements beside it
+// (the slots of a list).  A union of byte elements has no such field here, because its elements are
+// bytes too.
+bool only_fills_slots(tree type, tree field) {
+    static tree const mark = get_identifier("counted_slots");
+    static tree const core = get_identifier("core");
+    if (TREE_CODE(type) != UNION_TYPE || TREE_CODE(TREE_TYPE(field)) != ARRAY_TYPE
+        || !is_raw_byte(TYPE_MAIN_VARIANT(TREE_TYPE(TREE_TYPE(field)))) || !is_of_base_namespace(type)
+        || !carries_base_annotation(TYPE_ATTRIBUTES(type), mark, core)) {
+        return false;
+    }
+    tree elements = NULL_TREE;
+    visit_type_arguments(type, [&](tree argument) { elements = elements != NULL_TREE ? elements : argument; });
+    tree const element = element_class(elements);
+    return element != NULL_TREE && !is_erased_type(element);
+}
+
 template <typename Visit>
 void visit_fields(tree type, Visit visit) {
     for (tree field = TYPE_FIELDS(type); field != NULL_TREE; field = DECL_CHAIN(field)) {
-        if (TREE_CODE(field) == FIELD_DECL) {
+        if (TREE_CODE(field) == FIELD_DECL && !only_fills_slots(type, field)) {
             visit(field);
         }
     }

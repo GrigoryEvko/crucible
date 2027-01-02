@@ -661,6 +661,13 @@ compile taken_elements src/taken_elements.cpp must-consume=on
 flag taken_elements -freflection
 exit taken_elements pass
 
+# In the unit taken_borrows a View leaves a list of Views, and the list ends before the read.  The View
+# names an array that lives on.  It leaves by take_last() and remove(), inside of a class, into a second
+# list, and out of a class with a list.
+compile taken_borrows src/taken_borrows.cpp must-consume=on
+flag taken_borrows -freflection
+exit taken_borrows pass
+
 # In the unit temporary_borrows a View comes through a temporary Ref and a member of its object, and the owner
 # behind the Ref lives, a different owner ends, the owner moves with its storage, or the read comes first.
 compile temporary_borrows src/temporary_borrows.cpp must-consume=on

@@ -1,0 +1,119 @@
+// A View leaves a class that holds raw bytes, and then the class ends.  The bytes can hold the array of
+// the View, and the body of the door stands in another unit, so each read is stale.  The bytes stand
+// beside a list of Views, in the elements of a list, or in a union of the program with the mark of the
+// slots of the base.  A View of the elements of a list, and a View whose own array ends, are stale too.
+#include <foundation/core/Array.h>
+#include <foundation/core/ByteMarks.h>
+#include <foundation/core/List.h>
+#include <foundation/core/Region.h>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Items = fc::FixedArray<int, 4>;
+using View = fc::View<int const>;
+using Runs = fc::FixedList<View, 2>;
+
+class BytesBesideAList {
+public:
+    [[nodiscard]] View take() noexcept;
+
+private:
+    Runs runs_{};
+    alignas(int) unsigned char room_[16]{};
+};
+
+union[[= ::foundation::core::counted_slots{}]] OwnSlots {
+    constexpr OwnSlots() noexcept : bytes_{} {}
+    View elements_[2];
+    unsigned char bytes_[sizeof(View) * 2];
+};
+
+class OwnList {
+public:
+    [[nodiscard]] View take() noexcept;
+
+private:
+    OwnSlots slots_{};
+    unsigned count_ = 0;
+};
+
+class ListOfBytes {
+public:
+    [[nodiscard]] View take() noexcept;
+
+private:
+    fc::FixedList<unsigned char, 16> bytes_{};
+};
+
+struct Room {
+    alignas(int) unsigned char bytes[16]{};
+};
+
+class ListOfRooms {
+public:
+    [[nodiscard]] View take() noexcept;
+
+private:
+    fc::FixedList<Room, 2> rooms_{};
+};
+
+unsigned long read_bytes_beside_a_list() noexcept {
+    View run{};
+    {
+        BytesBesideAList store{};
+        run = store.take();
+    }
+    return run.size();
+}
+
+unsigned long read_bytes_of_an_own_union() noexcept {
+    View run{};
+    {
+        OwnList store{};
+        run = store.take();
+    }
+    return run.size();
+}
+
+unsigned long read_a_list_of_bytes() noexcept {
+    View run{};
+    {
+        ListOfBytes store{};
+        run = store.take();
+    }
+    return run.size();
+}
+
+unsigned long read_bytes_in_an_element() noexcept {
+    View run{};
+    {
+        ListOfRooms store{};
+        run = store.take();
+    }
+    return run.size();
+}
+
+unsigned long read_the_elements_of_a_list() noexcept {
+    View run{};
+    {
+        fc::FixedList<int, 4> numbers{};
+        static_cast<void>(numbers.append(7).expect("room"));
+        run = fc::as_const(numbers).view();
+    }
+    return run.size();
+}
+
+unsigned long read_an_array_that_ends_with_its_list() noexcept {
+    View run{};
+    {
+        Items const items{1, 2, 3, 4};
+        Runs runs{};
+        static_cast<void>(runs.append(items.view()).expect("room"));
+        run = runs.take_last().expect("one run");
+    }
+    return run.size();
+}
+
+}  // namespace planted

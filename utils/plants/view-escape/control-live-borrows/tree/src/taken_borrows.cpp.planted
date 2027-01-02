@@ -1,0 +1,79 @@
+// A View or a class with a View leaves a list by value, and then the list ends.  The View names the
+// array that it named before, and the array lives on, so no read is stale.  The list holds its elements
+// beside an array of bytes that only fills its storage, and no View names those bytes.
+#include <foundation/core/Array.h>
+#include <foundation/core/List.h>
+#include <foundation/core/Region.h>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Items = fc::FixedArray<int, 4>;
+using View = fc::View<int const>;
+using Runs = fc::FixedList<View, 2>;
+
+struct Holder {
+    View run{};
+};
+
+class Queue {
+public:
+    void put(View run CRUCIBLE_LIFETIMEBOUND) noexcept { static_cast<void>(runs_.append(run).expect("room")); }
+    [[nodiscard]] View take() noexcept { return runs_.take_last().expect("one run"); }
+
+private:
+    Runs runs_{};
+};
+
+unsigned long take_the_last_view(Items const& items) noexcept {
+    View run{};
+    {
+        Runs runs{};
+        static_cast<void>(runs.append(items.view()).expect("room"));
+        run = runs.take_last().expect("one run");
+    }
+    return run.size();
+}
+
+unsigned long remove_a_view(Items const& items) noexcept {
+    View run{};
+    {
+        Runs runs{};
+        static_cast<void>(runs.append(items.view()).expect("room"));
+        run = runs.remove(fc::index<0>()).expect("one run");
+    }
+    return run.size();
+}
+
+unsigned long take_a_class_with_a_view(Items const& items) noexcept {
+    Holder kept{};
+    {
+        fc::FixedList<Holder, 2> holders{};
+        static_cast<void>(holders.append(Holder{items.view()}).expect("room"));
+        kept = holders.take_last().expect("one holder");
+    }
+    return kept.run.size();
+}
+
+unsigned long move_a_view_into_a_second_list(Items const& items) noexcept {
+    Runs later{};
+    {
+        Runs runs{};
+        static_cast<void>(runs.append(items.view()).expect("room"));
+        static_cast<void>(later.append(runs.take_last().expect("one run")).expect("room"));
+    }
+    return later.take_last().expect("one run").size();
+}
+
+unsigned long take_a_view_out_of_a_class(Items const& items) noexcept {
+    View run{};
+    {
+        Queue queue{};
+        queue.put(items.view());
+        run = queue.take();
+    }
+    return run.size();
+}
+
+}  // namespace planted
