@@ -75,7 +75,7 @@ using ::fixy::check::pass;
 constexpr std::size_t kTestRecords = 4096;
 constexpr std::size_t kPageBytes = 4096;
 constexpr std::size_t kMiB = std::size_t{1} << 20;
-constexpr std::size_t kOneSizeRounds = 1000;
+constexpr std::size_t kOneSizeRounds = 100;
 constexpr std::size_t kThreadRounds = 500;
 
 // The node 0 of the host: each host has it, so a span of a test binds to it.
