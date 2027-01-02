@@ -452,6 +452,19 @@ public:
     }
 };
 
+namespace detail {
+
+// True when the first page of the storage stands on the memory node of the calling thread, by
+// the two nodes that the kernel tells at the call (src/foundation/AlignedBytes.cpp).
+[[nodiscard]] bool is_near_storage_(core::View<std::uint8_t const> storage) noexcept;
+
+// Writes zero over the old bytes of a block that takes another content, with the stores that
+// the allocator takes for the old bytes of a span (src/foundation/AlignedBytes.cpp).  So a
+// clear here costs what the clear of a new block costs.  Complexity: O(bytes).
+void clear_old_content_(core::View<std::uint8_t> bytes) noexcept;
+
+}  // namespace detail
+
 // A block at the alignment Align or at a larger one, which its mint picked at run
 // time, or no block.
 //
@@ -524,6 +537,40 @@ public:
     view() && = delete("a view of a temporary AnyAlignedBytes points into a block that the full expression gives back");
     void view() const&& =
         delete("a view of a temporary AnyAlignedBytes points into a block that the full expression gives back");
+
+    // The bytes of the storage: the count of the mint of the block, rounded up to its alignment.
+    [[nodiscard]] constexpr core::ByteCount storage_bytes() const noexcept {
+        return core::ByteCount{state_.rounded_bytes};
+    }
+
+    // The block with another count, in the same storage.  The bytes below the two counts stay.
+    // A shorter count hides the bytes past it.  A longer one gives zero in each byte past the
+    // old count, and never a byte that the storage still holds there.  A count past the storage
+    // ends the process.  Complexity: O(1), and the clear of the bytes that a longer count adds.
+    [[nodiscard]] AnyAlignedBytes recounted(core::ByteCount bytes) && noexcept {
+        if (bytes.raw() > state_.rounded_bytes) [[unlikely]]
+            core::fatal("a recounted block takes at most the bytes of its storage");
+        std::size_t const before = state_.bytes;
+        state_.bytes = bytes.raw();
+        if (bytes.raw() > before) {
+            detail::clear_old_content_(
+                view().window(before, bytes.raw() - before).expect("the old count is below the longer one"));
+        }
+        return std::move(*this);
+    }
+
+    // True when the first page of the block stands on the memory node of the calling thread.  The
+    // answer is a fact of one page and of the moment of the call.  It is false when the kernel
+    // does not tell one of the two nodes, as for a page with no frame.  Complexity: two calls of
+    // the kernel.
+    [[nodiscard]] bool is_on_near_node() const noexcept { return detail::is_near_storage_(view()); }
+
+    // True when the first byte is on the alignment Wanted.  Storage of no byte has none.
+    template <std::size_t Wanted>
+        requires detail::BlockAlignment<Wanted>
+    [[nodiscard]] bool is_aligned() const noexcept {
+        return state_.storage != nullptr && (__builtin_bit_cast(std::uintptr_t, state_.storage) & (Wanted - 1)) == 0;
+    }
 
     // The run of the bytes for a frame door of the base, as for an AlignedBytes.
     [[nodiscard]] friend core::View<std::uint8_t> frame_run_(core::detail::FrameKey const& /*key*/,

@@ -318,6 +318,38 @@ void test_block_of_a_run_time_alignment() {
     CRUCIBLE_FATAL_INVARIANT(taken.view().size() == kLargeCount && address_of_first(taken) == first);
 }
 
+// A recounted block stays at its address and keeps the bytes of its storage.  A shorter
+// count hides the bytes past it, and a longer one gives zero there, never the bytes that the
+// storage still holds.  The alignment of its first byte comes from the address alone.
+void test_recounted_block() {
+    using Block = ::foundation::AnyAlignedBytes<64>;
+    auto const holds = [](Block const& block, std::size_t start, std::uint8_t value) noexcept {
+        return block.view()
+            .window(start, block.view().size() - start)
+            .expect("the start is inside the block")
+            .walk()
+            .all_of([value](std::uint8_t const& byte) noexcept { return byte == value; });
+    };
+    Block block{mint_aligned_bytes(::foundation::effects::testing::test().alloc, bytes_of<100, 256>()).fill(7)};
+    CRUCIBLE_FATAL_INVARIANT(block.storage_bytes() == ByteCount{256} && block.is_aligned<256>());
+    auto const first = ::foundation::core::address_of(block.view().get(0).expect("the block holds a byte"));
+
+    block = std::move(block).recounted(ByteCount{40});
+    CRUCIBLE_FATAL_INVARIANT(block.view().size() == 40 && block.storage_bytes() == ByteCount{256}
+                             && holds(block, 0, 7));
+    block = std::move(block).recounted(ByteCount{256});
+    CRUCIBLE_FATAL_INVARIANT(block.view().size() == 256 && holds(block, 40, 0));
+    CRUCIBLE_FATAL_INVARIANT(::foundation::core::address_of(block.view().get(0).expect("the block holds a byte"))
+                             == first);
+    block = std::move(block).recounted(ByteCount{40});
+    CRUCIBLE_FATAL_INVARIANT(holds(block, 0, 7));
+
+    // No block has storage of no byte, which is on no alignment and on no node.
+    Block const none = Block{}.recounted(ByteCount{0});
+    CRUCIBLE_FATAL_INVARIANT(none.view().size() == 0 && none.storage_bytes() == ByteCount{0});
+    CRUCIBLE_FATAL_INVARIANT(!none.is_aligned<64>() && !none.is_on_near_node());
+}
+
 // The doors of a Layout refuse an alignment that is not a power of two, and
 // a size whose round up to the alignment passes the largest object, with an
 // error.  So no such request reaches a mint, and the process goes on.
@@ -766,6 +798,7 @@ int main() {
     test_write_in_order();
     test_move();
     test_block_of_a_run_time_alignment();
+    test_recounted_block();
     test_layouts_refuse_bad_requests();
     test_windows_lend_disjoint_views();
     test_windows_of_an_option();
@@ -802,5 +835,15 @@ int main() {
         ::foundation::core::TextView{
             "foundation: fatal: the writer of an UnwrittenBytes left 0 of 1 bytes with no write, and gave 1 bytes past "
             "the last one"});
+
+    // A count past the storage of a block ends the process.
+    ::fixy::check::expect_dies(
+        test,
+        [] noexcept {
+            ::foundation::AnyAlignedBytes<64> block{
+                mint_aligned_bytes_zeroed(::foundation::effects::testing::test().alloc, bytes_of<100, 64>())};
+            static_cast<void>(std::move(block).recounted(ByteCount{129}));
+        },
+        ::foundation::core::TextView{"a recounted block takes at most the bytes of its storage"});
     return 0;
 }
