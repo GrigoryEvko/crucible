@@ -35,6 +35,16 @@ using Slots = ::fixy::HeapArray<TensorSlot>;
 constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
 constexpr Alloc kAlloc = ::foundation::effects::testing::test().alloc;
 
+// The slots of a large set.  The packing of a large set costs many times more under a sanitizer.  Sets of 1500 slots
+// still split the blocks of the list of the far slots.
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+constexpr uint32_t kManySlots = 1500;
+constexpr bool has_each_round_set = false;
+#else
+constexpr uint32_t kManySlots = 3000;
+constexpr bool has_each_round_set = true;
+#endif
+
 // How the slots of a set live.  Slot n is born at op n, but for the last three shapes.
 enum class Lives : uint8_t {
     // Each slot lives until the next op.
@@ -197,7 +207,7 @@ void test_lives_around_a_cell() {
             const Shape one{.lives = Lives::bounded, .sizes = Sizes::one, .longest = longest};
             expect_the_plain_plan(stream, many, 300);
             expect_the_plain_plan(stream, one, 300);
-            expect_the_plain_plan(stream, many, 3000);
+            expect_the_plain_plan(stream, many, kManySlots);
         }
     }
     ::fixy::check::pass(kTest, "  test_lives_around_a_cell: PASSED\n");
@@ -209,7 +219,8 @@ void test_many_slots_at_one_birth() {
     ::crucible::test::PhiloxStream stream{0x504C4235U};
     for (const uint32_t longest : ::fixy::FixedArray<uint32_t, 3>{8, 1000, 3000}) {
         for (const Sizes sizes : ::fixy::FixedArray<Sizes, 2>{Sizes::one, Sizes::many})
-            expect_the_plain_plan(stream, Shape{.lives = Lives::one_birth, .sizes = sizes, .longest = longest}, 3000);
+            expect_the_plain_plan(stream, Shape{.lives = Lives::one_birth, .sizes = sizes, .longest = longest},
+                                  kManySlots);
     }
     ::fixy::check::pass(kTest, "  test_many_slots_at_one_birth: PASSED\n");
 }
@@ -236,20 +247,23 @@ void test_far_slots() {
     ::crucible::test::PhiloxStream stream{0x504C4236U};
     for (const Sizes sizes : ::fixy::FixedArray<Sizes, 3>{Sizes::one, Sizes::many, Sizes::powers}) {
         expect_the_plain_plan(stream, Shape{.lives = Lives::far, .sizes = sizes, .longest = 2048}, 900);
-        expect_the_plain_plan(stream, Shape{.lives = Lives::random, .sizes = sizes}, 3000);
-        expect_the_plain_plan(stream, Shape{.lives = Lives::model, .sizes = sizes}, 3000);
-        expect_the_plain_plan(stream, Shape{.lives = Lives::mirrored, .sizes = sizes}, 3000);
+        expect_the_plain_plan(stream, Shape{.lives = Lives::random, .sizes = sizes}, kManySlots);
+        expect_the_plain_plan(stream, Shape{.lives = Lives::model, .sizes = sizes}, kManySlots);
+        expect_the_plain_plan(stream, Shape{.lives = Lives::mirrored, .sizes = sizes}, kManySlots);
     }
     ::fixy::check::pass(kTest, "  test_far_slots: PASSED\n");
 }
 
-// Counts around one round.  A slot of the second round sees only the tops of the first one.
+// Counts around one round.  A slot of the second round sees only the tops of the first one.  The set with one slot in the
+// second round shows a round with no tops and a round of a wrong size, so a build with a sanitizer takes that set alone.
 void test_shapes_around_a_round() {
     ::crucible::test::PhiloxStream stream{0x504C4233U};
-    expect_the_plain_plan(stream, Shape{.lives = Lives::chain, .sizes = Sizes::one}, kPlanRoundSlots);
     expect_the_plain_plan(stream, Shape{.lives = Lives::random, .sizes = Sizes::many}, kPlanRoundSlots + 1);
-    expect_the_plain_plan(stream, Shape{.lives = Lives::model, .sizes = Sizes::powers}, kPlanRoundSlots + 1000);
-    expect_the_plain_plan(stream, Shape{.lives = Lives::mirrored, .sizes = Sizes::one}, kPlanRoundSlots + 3000);
+    if constexpr (has_each_round_set) {
+        expect_the_plain_plan(stream, Shape{.lives = Lives::chain, .sizes = Sizes::one}, kPlanRoundSlots);
+        expect_the_plain_plan(stream, Shape{.lives = Lives::model, .sizes = Sizes::powers}, kPlanRoundSlots + 1000);
+        expect_the_plain_plan(stream, Shape{.lives = Lives::mirrored, .sizes = Sizes::one}, kPlanRoundSlots + 3000);
+    }
     ::fixy::check::pass(kTest, "  test_shapes_around_a_round: PASSED\n");
 }
 
