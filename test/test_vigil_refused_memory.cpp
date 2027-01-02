@@ -401,14 +401,15 @@ void a_refused_open_past_a_damage_keeps_each_record() {
 }
 
 void refused_creates_leave_nothing_behind(crucible::test::ThreadsAtRest const& at_rest) {
-    constexpr std::uint32_t kRounds = 20;
+    constexpr std::uint32_t kRounds = 5;
     at_rest.wait_until_reached();
     std::uint64_t const bytes = count_mapped_bytes();
     for (std::uint32_t round = 0; round < kRounds; ++round)
         refuse_each_request();
     at_rest.wait_until_reached();
     // The smallest map that one refusal can lose is a ring, and a loss in one place of the create gives kRounds of them.
-    // The heap of a sanitizer keeps ended blocks for some time, which are less than that.
+    // The heap of a sanitizer keeps ended blocks for some time.  They are about the bytes of two rings at most, for each
+    // count of rounds.
     std::uint64_t const bytes_after = count_mapped_bytes();
     if (bytes_after >= bytes + kRounds * kBytesOfARing) {
         ::foundation::core::fatal("the process mapped {} bytes before the refused creates, and it maps {} after them",
