@@ -100,10 +100,12 @@ void LargeBlocks::clear_old_(AddressWord block, core::ByteCount bytes, OldRuns c
     });
 }
 
-std::uint32_t LargeBlocks::wait_for_space_(std::uint32_t group, TurnMark own) noexcept {
+std::uint32_t LargeBlocks::wait_for_space_(std::uint32_t group) noexcept {
     std::uint32_t const first = group * kSpacesOfNode;
     os::BackOffTurns backoff = os::BackOffTurns::first();
     for (;;) {
+        // A signal handler can fork during the wait, so each round asks for the mark of its process.
+        TurnMark const own = own_mark_();
         std::uint32_t lost = 0;
         for (std::uint32_t space = first; space != first + kSpacesOfNode; ++space) {
             LargeSpace& asked = spaces_[space];
@@ -127,14 +129,15 @@ std::uint32_t LargeBlocks::wait_for_space_(std::uint32_t group, TurnMark own) no
     }
 }
 
-bool LargeBlocks::wait_for_turn_(LargeSpace& space, TurnMark own) noexcept {
+bool LargeBlocks::wait_for_turn_(LargeSpace& space) noexcept {
     os::BackOffTurns backoff = os::BackOffTurns::first();
-    while (!space.try_take_turn(own)) {
+    for (;;) {
+        TurnMark const own = own_mark_();
+        if (space.try_take_turn(own)) return true;
         if (space.has_lost_turn(own)) return false;
         auto const is_free = [&space]() noexcept { return space.has_free_turn(); };
         os::WaitEngine::back_off_until(os::SpinSite::root_start, backoff, is_free);
     }
-    return true;
 }
 
 LargeBlocks::Found LargeBlocks::take_elsewhere_(std::uint32_t first, std::uint32_t count, TurnMark own) noexcept {
@@ -215,18 +218,10 @@ bool LargeBlocks::open_range_() noexcept {
     // The root comes first, because it arms the start of the memory helper (foundation/alloc/HeldMemory.h).
     if (try_ensure_root().is_err() || os::arm_fork_epoch().is_err()) return false;
     std::uint64_t const mark = mark_of_(os::current_fork_epoch());
-    // A thread that finds the mark of its own process waits for the reservation, as for the start of the root.  The mark
-    // of another process is the one of a parent, whose thread does not run here, so this thread makes the reservation.
-    while (seen == mark || state_.cas_acq_rel(seen, mark).is_err()) {
-        auto const is_settled = [&word = state_, &seen, mark]() noexcept {
-            seen = word.load_acquire();
-            return seen != mark;
-        };
-        os::BackOffTurns backoff = os::BackOffTurns::first();
-        os::WaitEngine::back_off_until(os::SpinSite::root_start, backoff, is_settled);
-        if (seen == kOpen) return true;
-        if (seen == kRefused) return false;
-    }
+    // With the mark of its own process, a thread is in the middle of the start, and this take asks the span source.  That
+    // thread can be the one that this call interrupted in a signal handler, so a wait could have no end.  The mark of
+    // another process is the one of a parent, whose thread does not run here, so this thread makes the reservation.
+    if (seen == mark || state_.cas_acq_rel(seen, mark).is_err()) return is_open();
     // A limit of the data or of all commits counts each open granule, also a free one that lost its frame.  Free blocks would
     // then take the bytes of a longer block, and a span gives its bytes back with its map.  So such a process gets spans.
     if (os::read_process_commit() != os::HostCommit::has_no_limit) {
@@ -335,8 +330,9 @@ std::uint32_t LargeBlocks::move_to_end_(LargeSpace& space, GranuleRun due) noexc
     if (place.is_empty()) return 0;
     // This thread owns the two runs, so the call needs no turn.
     bool const is_moved = move_pages_(GranuleRun{due.first, count}, GranuleRun{place.first(), count});
-    bool const has_turn = wait_for_turn_(space, own);
-    CRUCIBLE_FATAL_INVARIANT(has_turn);
+    // A handler of this thread can fork during the move.  When another thread had the turn then, the child does not use the
+    // space again, and the place stays a block that nobody gives.
+    if (!wait_for_turn_(space)) return is_moved ? count : 0;
     if (is_moved) {
         NoOldRuns old{};
         space.give(space.note_frames(std::move(place), old).run);
@@ -440,14 +436,15 @@ bool LargeBlocks::move_free_pages(os::Reservation& target, os::CommittedRange co
         bool const is_gone =
             moved.is_ok()
             || (moved.err() == core::some(os::Errno::efault) && range.decommit(from, os::PurgeKind::dont_need).is_ok());
-        bool const has_turn = wait_for_turn_(space, own);
-        CRUCIBLE_FATAL_INVARIANT(has_turn);
-        if (is_gone) {
-            space.give_unframed(std::move(free));
-        } else {
-            space.put_back(std::move(free));
+        // As in move_to_end_, the child of a fork in a handler can have lost the space.
+        if (wait_for_turn_(space)) {
+            if (is_gone) {
+                space.give_unframed(std::move(free));
+            } else {
+                space.put_back(std::move(free));
+            }
+            space.end_turn();
         }
-        space.end_turn();
         if (is_gone) process_held_memory.note_returned(place.size());
         return moved.is_ok();
     }
@@ -466,10 +463,9 @@ void LargeBlocks::flip_() noexcept {
     // A program with no large block writes no page here.
     if (!is_open()) return;
     purge_space_ = 0;
-    TurnMark const own = own_mark_();
     for (std::uint32_t index = next_started_(0); index < kSpaceCount; index = next_started_(index + 1)) {
         LargeSpace& space = spaces_[index];
-        if (!wait_for_turn_(space, own)) continue;
+        if (!wait_for_turn_(space)) continue;
         space.start_pass();
         space.end_turn();
     }
@@ -481,13 +477,12 @@ std::uint32_t LargeBlocks::next_started_(std::uint32_t from) const noexcept {
 }
 
 std::uint32_t LargeBlocks::hold_step_() noexcept {
-    TurnMark const own = own_mark_();
     std::uint32_t turns = 0;
     while (turns < kTurnsOfPurge) {
         purge_space_ = next_started_(purge_space_);
         if (purge_space_ == kSpaceCount) return 0;
         LargeSpace& space = spaces_[purge_space_];
-        if (!wait_for_turn_(space, own)) {
+        if (!wait_for_turn_(space)) {
             ++purge_space_;
             continue;
         }
@@ -531,8 +526,8 @@ void LargeBlocks::return_step_(PurgeCensus& census) noexcept {
     census.returned_bytes = core::ByteCount{census.returned_bytes.raw() + returned.raw()};
     census.purged_granules = core::ElementCount{census.purged_granules.raw() + purged_granules};
     census.refused_granules = core::ElementCount{census.refused_granules.raw() + refused_granules};
-    bool const has_turn = wait_for_turn_(space, own_mark_());
-    CRUCIBLE_FATAL_INVARIANT(has_turn);
+    // The child of a fork in a handler can have lost the space, and then no later step uses the call.
+    if (!wait_for_turn_(space)) return;
     space.end_call(
         [&refused](std::size_t at) noexcept { return refused.test(core::Index<os::kMaxDecommitRanges>::mask(at)); });
     space.end_turn();

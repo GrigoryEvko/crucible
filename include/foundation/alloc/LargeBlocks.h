@@ -114,6 +114,10 @@
 //   A child has the spaces and their blocks.  A space whose turn a thread of the parent had at the fork serves no take of
 //   the child (the fork of foundation/alloc/LargeSpace.h).  When each space of a node is so, the caller asks the span
 //   source.  A child of a fork in the middle of the reservation makes one of its own.
+//   A signal handler can take a block while its own thread makes the reservation.  A wait for the end of that start would
+//   have no end, so each take that meets a start of its own process asks the span source.
+//   A signal handler can also fork between two turns of its thread, and the child goes on there.  Each wait for a turn asks
+//   for the mark of its process again in each round, so the child sees that the space is lost.
 //   A child can live from the free granules of its parent, and a take of them maps nothing, so it does not look at the
 //   limit of the held memory.  The hook of the child marks the question of the first space of each node
 //   (let_next_take_look).  The next take on the node then goes to the questions, and it looks at the limit there.  So the
@@ -351,11 +355,10 @@ private:
     template <class Old>
     [[nodiscard, gnu::noinline]] AddressWord take_other_(std::uint32_t group, std::uint32_t count, ShortTake begun,
                                                          Old old) noexcept {
-        TurnMark const own = own_mark_();
         std::uint32_t const first = group * kSpacesOfNode;
         Found found{first, spaces_[first].place_of(begun)};
         if (begun.end == ShortEnd::busy) {
-            found.space = wait_for_space_(group, own);
+            found.space = wait_for_space_(group);
             if (found.space == kSpaceCount) return AddressWord{0};
         }
         if (found.place.is_empty()) {
@@ -368,7 +371,7 @@ private:
             if (found.place.is_empty() && started_.load_acquire() == 1U << found.space)
                 found.place = space.take_open(count);
             if (found.place.is_empty()) {
-                found = take_elsewhere_(found.space, count, own);
+                found = take_elsewhere_(found.space, count, own_mark_());
                 if (found.place.is_empty()) return AddressWord{0};
             }
         }
@@ -397,7 +400,7 @@ private:
     [[nodiscard]] std::uint32_t next_started_(std::uint32_t from) const noexcept;
     // The turn of a space of the group, whose first space was busy, or kSpaceCount when a fork cut off each turn.
     // Complexity: O(n) for n looks at the turns, until one is free.
-    [[nodiscard, gnu::cold, gnu::noinline]] std::uint32_t wait_for_space_(std::uint32_t group, TurnMark own) noexcept;
+    [[nodiscard, gnu::cold, gnu::noinline]] std::uint32_t wait_for_space_(std::uint32_t group) noexcept;
     // Gives the frames of a block in a slot behind the written granules back to the kernel, and writes zero over the ones
     // before.  False when the kernel refuses, such as for locked memory, and the block is as before then.
     [[nodiscard]] bool clear_slot_(AddressWord block, ::foundation::core::ByteCount bytes, std::uint32_t written,
@@ -412,7 +415,7 @@ private:
     // caller has the turn of the space.
     [[nodiscard]] FreePlace take_warm_(std::uint32_t index, std::uint32_t count) noexcept;
     // Waits for the turn, and gives false when a fork cut it off.  No plain take and no give calls it.
-    [[nodiscard]] static bool wait_for_turn_(LargeSpace& space, TurnMark own) noexcept;
+    [[nodiscard]] static bool wait_for_turn_(LargeSpace& space) noexcept;
 
     [[nodiscard, gnu::cold, gnu::noinline]] bool open_range_() noexcept;
     // Asks the kernel which part of an earlier block its program wrote, for a thread that takes a block (the slots).

@@ -34,8 +34,9 @@
 //   - A thread of another node looks at a free place with no page and does not use it.  Then the next block there counts as
 //     held memory, a zeroed take reads zero in it, and its pages go back after its give.
 //   - A fork in the middle of the start of the reservation: the child makes one of its own.
-//   - A take that meets the start of another thread of its process waits for its end.  Then it gets a block, and none when
-//     the host refused the reservation.
+//   - A take that meets the start of its own process gets a span, because a signal handler can be inside that start.
+//   - A fork in a signal handler between the two turns of a move and of a step of the purge, while another thread has the
+//     turn: the work of the child ends, and the next spaces serve it.
 //   - A fork in the middle of a turn: the child takes no block of that space, and it can give one back there.  With each
 //     turn of the node cut off, the heap door still serves the child.
 //   - A fork in the middle of a step of the purge: no block of the child has a granule of the call, and the purge of the
@@ -88,6 +89,35 @@
 #include <cstddef>
 #include <cstdint>
 #include <utility>
+
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[child-goes-on-in-place]: the child goes on in the frame of its parent")
+#include <sys/wait.h>
+#include <unistd.h>
+
+namespace {
+
+struct MiddleFork final {
+    bool is_child = false;
+    // The word of waitpid in the parent.
+    int status_of_child = -1;
+};
+
+// Forks in the middle of the work of the calling thread, as a signal handler can do it.  The child goes on behind the call,
+// and SIGALRM ends it after 30 seconds.  The parent waits for its end.
+[[nodiscard]] MiddleFork fork_in_the_middle() noexcept {
+    constexpr unsigned kSecondsOfChild = 30;
+    ::pid_t const child = ::fork();
+    if (child == 0) {
+        static_cast<void>(::alarm(kSecondsOfChild));
+        return MiddleFork{.is_child = true};
+    }
+    MiddleFork end{};
+    if (child > 0) static_cast<void>(::waitpid(child, &end.status_of_child, 0));
+    return end;
+}
+
+}  // namespace
+CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
 namespace {
 
@@ -1320,75 +1350,109 @@ void fork_beside_the_start_of_the_reservation(TestRunnerCtx const& test) {
     pass(test, "  fork_beside_the_start_of_the_reservation: PASSED\n");
 }
 
-// The end of a start that another thread waits for.
-enum class StartEnd : std::uint8_t {
-    // The next thread makes the reservation.
-    next_thread,
-    // The host refused the reservation.
-    refused,
-};
-
-constinit core::Atomic<std::uint32_t> has_asked{0};
-constinit core::Atomic<std::uint32_t> has_answer{0};
-
-// Takes a block while the start of the reservation stands in the middle.
-struct EarlyTaker final {
-    StartEnd end = StartEnd::next_thread;
-
-    void operator()() const noexcept {
-        TestRunnerCtx const test = context_of_test();
-        has_asked.store_release(1);
-        alloc::AddressWord const block = take(3 * kMiB);
-        has_answer.store_release(1);
-        CRUCIBLE_TEST_ASSERT(test, (block != kNoBlock) == (end == StartEnd::next_thread));
-        if (block != kNoBlock) give(test, block, 3 * kMiB);
-    }
-};
-
-// Ends the start after the other thread asked.  A take that does not wait has its answer long before the pauses end.
-struct StartEnder final {
-    StartEnd end = StartEnd::next_thread;
-
-    void operator()() const noexcept {
-        constexpr int kPauses = 100000;
-        TestRunnerCtx const test = context_of_test();
-        while (has_asked.load_acquire() == 0)
-            CRUCIBLE_SPIN_PAUSE;
-        for (int pause = 0; pause < kPauses; ++pause)
-            CRUCIBLE_SPIN_PAUSE;
-        CRUCIBLE_TEST_ASSERT(test, has_answer.load_acquire() == 0);
-        if (end == StartEnd::refused) return LargeTesting::close_large_range(test.cap());
+// A signal handler takes blocks while its own thread makes the reservation.  The heap door serves it, as with no spaces, and
+// the blocks after the start come from the spaces.
+void take_inside_the_start_gets_a_span(TestRunnerCtx const& test) {
+    run_child(test, [&test] noexcept {
+        CRUCIBLE_TEST_ASSERT(test, LargeTesting::leave_range_start(test.cap()));
+        CRUCIBLE_TEST_ASSERT(test, take(3 * kMiB) == kNoBlock && !alloc::process_large_blocks.is_open());
+        take_from_the_heap_door<3 * kMiB>(test);
+        take_from_the_heap_door<200 * kMiB>(test);
         CRUCIBLE_TEST_ASSERT(test, LargeTesting::take_back_range_start(test.cap()));
+        alloc::AddressWord const block = take(3 * kMiB);
+        CRUCIBLE_TEST_ASSERT(test, block != kNoBlock && alloc::process_large_blocks.is_open());
+        give(test, block, 3 * kMiB);
+    });
+    pass(test, "  take_inside_the_start_gets_a_span: PASSED\n");
+}
+
+// The fork of a signal handler between two turns of its thread, while another thread has the turn.
+struct ForkBetweenTurns final {
+    alloc::AddressWord block{0};
+    bool is_armed = false;
+    bool is_child = false;
+
+    // The one fork of the process.  The handler runs on the thread that reads it.
+    [[nodiscard]] static ForkBetweenTurns& of_process() noexcept {
+        static constinit ForkBetweenTurns fork{};
+        return fork;
+    }
+    static void run() noexcept {
+        ForkBetweenTurns& own = of_process();
+        if (!own.is_armed) return;
+        own.is_armed = false;
+        TestRunnerCtx const test = context_of_test();
+        CRUCIBLE_TEST_ASSERT(test, LargeTesting::hold_space_turn(test.cap(), own.block, 0));
+        MiddleFork const end = fork_in_the_middle();
+        own.is_child = end.is_child;
+        if (own.is_child) return;
+        LargeTesting::end_space_turn(test.cap(), own.block, 0);
+        CRUCIBLE_TEST_ASSERT(test, end.status_of_child == 0);
     }
 };
 
-void run_take_beside_a_start(TestRunnerCtx const& test, StartEnd end) noexcept {
-    CRUCIBLE_TEST_ASSERT(test, LargeTesting::leave_range_start(test.cap()));
-    ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
-    ::fixy::thread::run_joined_raw_probe(bg, test, "the threads share the start of the reservation on purpose",
-                                         ::fixy::thread::ThreadOptions{}, EarlyTaker{end}, StartEnder{end})
-        .expect("the host starts the threads of the case");
-    CRUCIBLE_TEST_ASSERT(test, alloc::process_large_blocks.is_open() == (end == StartEnd::next_thread));
-}
+// The work that has the fork between its two turns.
+enum class ForkedWork : std::uint8_t {
+    move_of_a_slot,
+    move_for_a_chunk,
+    step_of_the_purge
+};
 
-// The refused start closes the spaces for ever, so it runs in a child.
-void take_waits_for_a_refused_start(TestRunnerCtx const& test) {
-#if defined(__SANITIZE_THREAD__)
-    static_cast<void>(test);
-    core::report(core::Sink::Err, "take_waits_for_a_refused_start: SKIPPED (ThreadSanitizer refuses threads in a child "
-                                  "of a process with threads)\n");
-#else
-    run_child(test, [&test] noexcept { run_take_beside_a_start(test, StartEnd::refused); });
-    pass(test, "  take_waits_for_a_refused_start: PASSED\n");
-#endif
-}
-
-// The case opens the spaces of the test process, so it comes after each case that needs closed ones.
-void take_waits_for_the_start(TestRunnerCtx const& test) {
-    has_asked.store_release(0);
-    has_answer.store_release(0);
-    run_take_beside_a_start(test, StartEnd::next_thread);
-    pass(test, "  take_waits_for_the_start: PASSED\n");
+// The child goes on behind the handler.  The thread with the turn does not run there, so the work ends with no turn, and the
+// next spaces serve the child.
+void fork_between_two_turns(TestRunnerCtx const& test) {
+    constexpr std::size_t kBytes = 24 * kMiB;
+    for (ForkedWork const work : core::FixedArray<ForkedWork, 3>{
+             ForkedWork::move_of_a_slot, ForkedWork::move_for_a_chunk, ForkedWork::step_of_the_purge}) {
+        auto const body = [&test, work] noexcept {
+            ForkBetweenTurns& fork = ForkBetweenTurns::of_process();
+            if (work == ForkedWork::move_of_a_slot) learn_empty_blocks(test, kBytes);
+            ChunkPlace place{};
+            alloc::AddressWord const block = take(kBytes);
+            write_words(test, block, kBytes, kPageBytes, 7);
+            if (work == ForkedWork::move_of_a_slot) {
+                learn_full_blocks(test, kBytes);
+            } else {
+                give(test, block, kBytes);
+            }
+            if (!::crucible::test::refuse_moves_after<&ForkBetweenTurns::run>()) fp::exit_now(test, kNoFilter);
+            fork.block = block;
+            fork.is_armed = true;
+            switch (work) {
+                case ForkedWork::move_of_a_slot:
+                    give(test, block, kBytes);
+                    break;
+                case ForkedWork::move_for_a_chunk:
+                    CRUCIBLE_TEST_ASSERT(test, !place.fill());
+                    break;
+                case ForkedWork::step_of_the_purge:
+                    static_cast<void>(TestPurger::run_period());
+                    static_cast<void>(LargeTesting::with_open_purge(test.cap(), ForkBetweenTurns::run));
+                    break;
+                default:
+                    ::foundation::core::unreachable();
+            }
+            CRUCIBLE_TEST_ASSERT(test, !fork.is_armed);
+            if (!fork.is_child) {
+                CRUCIBLE_TEST_ASSERT(test, census().is_whole);
+                return;
+            }
+            alloc::AddressWord const other = take(3 * kMiB);
+            CRUCIBLE_TEST_ASSERT(test, other != kNoBlock);
+            give(test, other, 3 * kMiB);
+            static_cast<void>(TestPurger::run_period());
+            take_from_the_heap_door<3 * kMiB>(test);
+            fp::exit_now(test, 0);
+        };
+        fp::ChildReport const report = fp::wait(fp::spawn_child(test, body).expect("the test starts a child"))
+                                           .expect("the test waits for its child");
+        if (report.is_exit_with(kNoFilter)) {
+            core::report(core::Sink::Err, "fork_between_two_turns: SKIPPED (the host refuses a filter)\n");
+            return;
+        }
+        require_clean_exit(test, report);
+    }
+    pass(test, "  fork_between_two_turns: PASSED\n");
 }
 
 void fork_in_a_turn(TestRunnerCtx const& test) {
@@ -1626,8 +1690,8 @@ void run_each_case_of_one_thread() noexcept {
     refused_move_drops_the_pages_of_a_slot(test);
     fork_in_a_turn(test);
     each_space_serves(test);
-    take_waits_for_a_refused_start(test);
-    take_waits_for_the_start(test);
+    fork_between_two_turns(test);
+    take_inside_the_start_gets_a_span(test);
     fork_in_a_step_of_the_purge(test);
     zeroed_block_reads_zero(test);
     idle_block_gives_its_pages_back(test);

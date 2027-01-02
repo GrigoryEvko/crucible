@@ -22,6 +22,9 @@
 //       true when the filter is in place.  From then on, each mremap of the
 //       calling thread with MREMAP_FIXED gives enomem, and it leaves at its new
 //       place what `left` names.  False as for filter_call.
+//   refuse_moves_after<&step>()
+//       as refuse_moves with the map that the caller made, and the handler of each such move runs
+//       step() first, on the thread of the move.
 //   split_ring_calls()
 //       true when the filter is in place.  From then on, each first of two calls of the calling
 //       thread that enter a ring of io_uring gives eintr and does nothing.  Each second one runs, but
@@ -388,14 +391,29 @@ inline void answer_a_move(std::uint64_t record) noexcept {
     word_at(move.first) = kForeignWord;
 }
 
-[[nodiscard]] inline bool refuse_moves(RefusedPlace left) noexcept {
+// Traps each call that moves pages to a fixed place.
+template <void (*Answer)(std::uint64_t record) noexcept>
+[[nodiscard]] bool trap_moves(RefusedPlace left) noexcept {
     MoveTrap::of_process().left = left;
-    return answer_trapped_calls<answer_a_move>()
+    return answer_trapped_calls<Answer>()
         && answer_call({.call = FilteredSyscall::mremap,
                         .argument = CallArgument::fourth,
                         .mask = ::foundation::os::kRemapFixed,
                         .value = ::foundation::os::kRemapFixed},
                        SECCOMP_RET_TRAP);
+}
+
+[[nodiscard]] inline bool refuse_moves(RefusedPlace left) noexcept { return trap_moves<answer_a_move>(left); }
+
+template <void (*Step)() noexcept>
+void answer_a_move_after(std::uint64_t record) noexcept {
+    Step();
+    answer_a_move(record);
+}
+
+template <void (*Step)() noexcept>
+[[nodiscard]] bool refuse_moves_after() noexcept {
+    return trap_moves<answer_a_move_after<Step>>(RefusedPlace::kept);
 }
 
 // The bytes of a signal mask.  The kernel reads them only with a mask, so they mark the call of the
