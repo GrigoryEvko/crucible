@@ -1014,8 +1014,8 @@ void half_empty_size_keeps_its_place(TestRunnerCtx const& test) {
 }
 
 // A program writes four fifths of each block, so the size counts as one of three quarters.  A zeroed block in its slot keeps
-// the pages that the program writes behind the three quarters, and the next writes need no new page.  The case runs before each
-// other one, because the size must learn this habit first.
+// the pages that the program writes behind the three quarters, and the next writes need no new page.  The child must learn
+// this habit itself, so the case stands before the ones that take blocks in the process of the test.
 void zeroed_block_in_a_slot_keeps_the_pages_of_its_program(TestRunnerCtx const& test) {
     run_child(test, [&test] noexcept {
         constexpr std::size_t kBytes = 64 * kMiB;
@@ -1768,6 +1768,7 @@ void run_each_case_of_one_thread() noexcept {
     refused_place_counts_its_pages_again(test);
     empty_blocks_keep_their_starts(test);
     zeroed_block_in_a_slot_has_no_old_page(test);
+    zeroed_block_in_a_slot_keeps_the_pages_of_its_program(test);
     refused_growth_ends_the_rooms(test);
     late_size_waits_after_its_first_answer(test);
     half_empty_size_keeps_its_place(test);
@@ -1792,7 +1793,6 @@ void run_each_case_of_one_thread() noexcept {
     worst_order_adds_two_mappings(test);
     refused_move_ends_the_moves(test);
     // This case writes one page of each block.  So it comes last, because the blocks after it get slots.
-    zeroed_block_in_a_slot_keeps_the_pages_of_its_program(test);
     blocks_start_at_granules(test);
 }
 
