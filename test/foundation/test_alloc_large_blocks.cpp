@@ -728,6 +728,29 @@ void late_size_waits_after_its_first_answer(TestRunnerCtx const& test) {
     pass(test, "  late_size_waits_after_its_first_answer: PASSED\n");
 }
 
+// A program fills its small blocks and one half of its longer ones.  The longer size learns after some gives and gets a slot,
+// and that slot stands at the place that its blocks had.  So no step after the first one needs a new frame.
+void half_empty_size_keeps_its_place(TestRunnerCtx const& test) {
+    run_child(test, [&test] noexcept {
+        constexpr std::size_t kShort = 4 * kMiB;
+        constexpr std::size_t kLong = 64 * kMiB;
+        std::uint64_t place = 0;
+        for (int step = 0; step < 600; ++step) {
+            alloc::AddressWord const filled = take(kShort);
+            write_words(test, filled, kShort, kGranule, 2);
+            alloc::AddressWord const half = take(kLong);
+            write_words(test, half, kLong / 2, kGranule, 3);
+            if (step == 0) place = raw(half);
+            CRUCIBLE_TEST_ASSERT(test, raw(half) == place);
+            give(test, filled, kShort);
+            give(test, half, kLong);
+        }
+        // The size did learn, so its block is a slot by now.
+        CRUCIBLE_TEST_ASSERT(test, census().slots == 1 && census().is_whole);
+    });
+    pass(test, "  half_empty_size_keeps_its_place: PASSED\n");
+}
+
 // A block in a slot can have the bytes of an earlier full block.  The kernel takes the pages behind the written part back,
 // so the zeroed block reads zero and has no page there.
 void zeroed_block_in_a_slot_has_no_old_page(TestRunnerCtx const& test) {
@@ -752,6 +775,7 @@ void zeroed_block_in_a_slot_has_no_old_page(TestRunnerCtx const& test) {
 // word, and the block goes back when the program fills its blocks.
 [[nodiscard]] alloc::AddressWord give_a_full_slot(TestRunnerCtx const& test, std::size_t bytes,
                                                   std::uint64_t word) noexcept {
+    std::uint32_t const standing = census().blocks;
     learn_empty_blocks(test, bytes);
     alloc::AddressWord const in_slot = take(bytes);
     write_words(test, in_slot, bytes, kPageBytes, word);
@@ -766,11 +790,11 @@ void zeroed_block_in_a_slot_has_no_old_page(TestRunnerCtx const& test) {
         write_words(test, block, bytes, kGranule, 2);
         give(test, block, bytes);
     }
-    CRUCIBLE_TEST_ASSERT(test, census().blocks == 1 && census().is_whole);
+    CRUCIBLE_TEST_ASSERT(test, census().blocks == standing + 1 && census().is_whole);
     // The account of the process follows the frames of the space.
     std::size_t const others = alloc::process_held_memory.held().raw() - census().framed_granules * kGranule;
     give(test, in_slot, bytes);
-    CRUCIBLE_TEST_ASSERT(test, census().blocks == 0 && census().is_whole);
+    CRUCIBLE_TEST_ASSERT(test, census().blocks == standing && census().is_whole);
     CRUCIBLE_TEST_ASSERT(test, alloc::process_held_memory.held().raw() == others + census().framed_granules * kGranule);
     return in_slot;
 }
@@ -798,7 +822,10 @@ void slot_gives_its_pages_to_the_exact_places(TestRunnerCtx const& test) {
 // block that gets them can begin some granules before them.
 void moved_pages_keep_their_offset(TestRunnerCtx const& test) {
     constexpr std::size_t kBytes = 24 * kMiB + kGranule;
+    constexpr std::size_t kOdd = 2 * kMiB + kGranule;
     run_child(test, [&test] noexcept {
+        // The first slot stands behind this block.
+        alloc::AddressWord const wall = take(kOdd);
         alloc::AddressWord const in_slot = give_a_full_slot(test, kBytes, 0x6161);
         CRUCIBLE_TEST_ASSERT(test, raw(in_slot) % (2 * kMiB) != 0);
         core::FixedList<alloc::AddressWord, 2> blocks{};
@@ -814,7 +841,8 @@ void moved_pages_keep_their_offset(TestRunnerCtx const& test) {
         CRUCIBLE_TEST_ASSERT(test, moved != 0 && moved % (2 * kMiB) == raw(in_slot) % (2 * kMiB));
         for (alloc::AddressWord const block : blocks)
             give(test, block, kBytes);
-        CRUCIBLE_TEST_ASSERT(test, census().is_whole);
+        give(test, wall, kOdd);
+        CRUCIBLE_TEST_ASSERT(test, census().blocks == 0 && census().is_whole);
     });
     pass(test, "  moved_pages_keep_their_offset: PASSED\n");
 }
@@ -1279,6 +1307,7 @@ void run_each_case_of_one_thread() noexcept {
     zeroed_block_in_a_slot_has_no_old_page(test);
     refused_growth_ends_the_rooms(test);
     late_size_waits_after_its_first_answer(test);
+    half_empty_size_keeps_its_place(test);
     slot_gives_its_pages_to_the_exact_places(test);
     moved_pages_keep_their_offset(test);
     refused_move_drops_the_pages_of_a_slot(test);

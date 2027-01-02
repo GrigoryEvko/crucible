@@ -48,6 +48,9 @@
 //   The first answer of each size comes at once, because without it an empty block gets an exact place.  Then the sizes that
 //   learn share kEarlyQuestions questions with no wait, and the later ones wait as the others do.  So a short program has
 //   few questions too, and its p99 is the time of a step with none.
+//   No size takes the answer of another one.  Many programs fill their first large block, such as a file that they read, and
+//   write only a part of the later ones.  With a shared answer, these blocks would get exact places for some hundred gives,
+//   and the program would hold some times its memory.
 //   A take has more time than a give, and some callers need a give with no call of the kernel, such as the end of an arena.
 //   So a give only keeps its block (after_sample), and the next take asks about it.  The pages of a free block still tell
 //   what the program wrote, until a step of the purge returns some.  Then the next give keeps another block (after_loss).

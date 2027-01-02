@@ -266,10 +266,12 @@ void LargeBlocks::ask_habit_(LargeSpace& space, GranuleRun run) noexcept {
         std::uint64_t const granule = run.first + granule_of_place(place, run.count);
         return range.holds_frame(committed_part(range, granule * kGranuleBytes, 4096));
     });
-    if (!answer.habit.fills_blocks() && space.length_of_rooms() == RoomLength::unknown)
-        space.set_length_of_rooms(os::read_process_commit() == os::HostCommit::has_no_limit
-                                      ? RoomLength::of_each_block
-                                      : RoomLength::of_first_block);
+    if (!answer.habit.fills_blocks() && space.length_of_rooms() == RoomLength::unknown) {
+        bool const has_no_limit = os::read_process_commit() == os::HostCommit::has_no_limit;
+        space.set_length_of_rooms(has_no_limit ? RoomLength::of_each_block : RoomLength::of_first_block);
+        // The first move needs the same look, so it takes this one.
+        if (has_no_limit) static_cast<void>(moves_left_.cas_acq_rel(kMostPageMoves, kMostPageMoves - 1).is_ok());
+    }
     space.note_answer(run.count, answer);
 }
 
@@ -289,10 +291,11 @@ bool LargeBlocks::drop_frames_(LargeSpace& space, GranuleRun run, GranuleRun due
 std::uint32_t LargeBlocks::move_to_end_(LargeSpace& space, GranuleRun due) noexcept {
     if (!can_move_pages()) return 0;
     os::Reservation& range = *reservation_.get();
-    // The blocks of the slot were written from their start on, so the pages lie in one run.
+    // The blocks of the slot were written from their start on, so the pages lie in one run.  Most of these slots had a full
+    // block, so the first question is about the last granule, and it is the only one then.
     std::uint32_t count = 0;
-    for (std::uint32_t end = due.count; count < end;) {
-        std::uint32_t const middle = count + (end - count) / 2;
+    std::uint32_t middle = due.count - 1;
+    for (std::uint32_t end = due.count; count < end; middle = count + (end - count) / 2) {
         std::uint64_t const page = std::uint64_t{due.first + middle} * kGranuleBytes;
         if (range.holds_frame(committed_part(range, page, 4096))) {
             count = middle + 1;

@@ -239,6 +239,74 @@ void idle_slot_becomes_a_hole(TestRunnerCtx const& test) {
 
 // A give keeps its block for the question of the next take.  When the purge returns frames before that, no question is about
 // the block, because its pages would look like ones that nobody wrote.
+// A full block answers for its own size alone.  The next block of each other size is one to ask about at once, and an empty
+// one gets a slot then.
+void full_block_answers_for_its_size_alone(TestRunnerCtx const& test) {
+    constexpr core::FixedArray<std::uint32_t, 4> kCounts{32, 100, 1000, 16384};
+    SlotSpace held{};
+    LargeSpace& space = held.space;
+    answer(space, 256, 0);
+    CRUCIBLE_TEST_ASSERT(test, space.habit(256).fills_blocks() && !space.has_question(256));
+    for (std::uint32_t const count : kCounts) {
+        CRUCIBLE_TEST_ASSERT(test, space.habit(count).has_no_answer() && space.has_question(count));
+        CRUCIBLE_TEST_ASSERT(test, space.is_question_due(count));
+        answer(space, count, alloc::kEmptiest);
+        CRUCIBLE_TEST_ASSERT(test, !space.habit(count).fills_blocks() && space.habit(256).fills_blocks());
+    }
+    pass(test, "  full_block_answers_for_its_size_alone: PASSED\n");
+}
+
+// A size turns to slots and has none yet.  Its next block takes the noted place of an earlier one with the same count, so it
+// takes no new frame, and its give makes the first slot.  A block of another count opens a room.
+void first_slot_stands_at_the_noted_place(TestRunnerCtx const& test) {
+    constexpr std::uint32_t kCount = 256;
+    for (bool const is_short : core::FixedArray<bool, 2>{false, true}) {
+        SlotSpace held{};
+        LargeSpace& space = held.space;
+        GranuleRun const exact = take_granules(space, kCount);
+        GranuleRun const wall = take_granules(space, 64);
+        space.give(exact);
+        teach(test, space, kCount, 2);
+        std::uint32_t const top = space.top();
+        std::uint32_t const framed = space.census().framed_granules;
+        GranuleRun again{};
+        if (is_short) {
+            alloc::ShortTake const taken = space.take_short(kCount, kOwnMark);
+            CRUCIBLE_TEST_ASSERT(test, taken.end == alloc::ShortEnd::placed && taken.first == exact.first);
+            alloc::NoOldRuns old{};
+            again = space.note_frames(space.place_of(taken), old).run;
+            space.end_turn();
+        } else {
+            again = take_granules(space, kCount);
+        }
+        CRUCIBLE_TEST_ASSERT(test, again == exact && space.top() == top);
+        CRUCIBLE_TEST_ASSERT(test, space.census().framed_granules == framed && space.census().is_whole);
+        GranuleRun const due = space.frames_to_drop(again);
+        space.start_slot(again, due);
+        space.give(again);
+        CRUCIBLE_TEST_ASSERT(test, space.census().slots == 1 && space.census().is_whole);
+        CRUCIBLE_TEST_ASSERT(test, take_granules(space, kCount) == exact);
+        // No block had this count, so it opens a room past the last block.
+        GranuleRun const other = take_granules(space, kCount + 1);
+        CRUCIBLE_TEST_ASSERT(test, other.first == top && space.top() > top + kCount);
+        space.give(wall);
+        CRUCIBLE_TEST_ASSERT(test, space.census().is_whole);
+    }
+    // After two passes of the purge, the place has no frame.  Then a room is better, because longer blocks fit there too.
+    SlotSpace held{};
+    LargeSpace& space = held.space;
+    GranuleRun const exact = take_granules(space, kCount);
+    GranuleRun const wall = take_granules(space, 64);
+    space.give(exact);
+    CRUCIBLE_TEST_ASSERT(test, run_pass(space) + run_pass(space) == kCount);
+    teach(test, space, kCount, 2);
+    std::uint32_t const top = space.top();
+    CRUCIBLE_TEST_ASSERT(test, take_granules(space, kCount).first == top && space.top() == top + kRoom);
+    space.give(wall);
+    CRUCIBLE_TEST_ASSERT(test, space.census().is_whole);
+    pass(test, "  first_slot_stands_at_the_noted_place: PASSED\n");
+}
+
 void returned_frames_end_the_question(TestRunnerCtx const& test) {
     SlotSpace held{};
     LargeSpace& space = held.space;
@@ -542,6 +610,8 @@ int main() {
     old_frames_of_an_exact_place_go_away(test);
     change_to_full_blocks_empties_the_slots(test);
     idle_slot_becomes_a_hole(test);
+    full_block_answers_for_its_size_alone(test);
+    first_slot_stands_at_the_noted_place(test);
     returned_frames_end_the_question(test);
     rooms_end_one_time(test);
     wrong_count_finds_no_block(test);

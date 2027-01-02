@@ -94,9 +94,10 @@
 //   (foundation/alloc/BlockHabit.h).  While that part is at most three quarters, a free block becomes a slot.  A slot keeps
 //   its start, joins no hole, and has a room: free granules behind the block, so that also a longer block fits.  These
 //   granules have no frame, so they cost addresses alone.
-//   A take gets the slot whose frames fit the written part best (pick_slot_).  With no slot, it opens a new room past the
-//   last block.  A room of the longest block so far is a power of two, and has at least 128 MiB.  The last quarter of a
-//   space has no long rooms, so the exact places do not run out of addresses.
+//   A take gets the slot whose frames fit the written part best (pick_slot_).  With no slot, it takes the exact place of a
+//   noted block with the same count, whose frames are still there, and that block becomes a slot at its give.  Else it opens
+//   a new room past the last block.  A room of the longest block so far is a power of two, and has at least 128 MiB.  The
+//   last quarter of a space has no long rooms, so the exact places do not run out of addresses.
 //   A question asks the kernel for one page of a block before its give.  The frames of earlier blocks in the same slot
 //   would look like writes of this one, so the space asks only about a block whose slot had no more than the written part
 //   (tells_its_own_frames).  For the same reason, a block with an exact place gives the frames behind its written part back
@@ -583,7 +584,10 @@ public:
         if (!fills_its_blocks_(count)) {
             note_room_(count);
             RunSlot const slot = pick_slot_(written_part_(count), count);
-            if (slot == RunSlot::none) return FreePlace{};
+            if (slot == RunSlot::none) {
+                std::uint32_t const first = cut_noted_(count);
+                return first == kNoGranule ? FreePlace{} : FreePlace{entry_of_(first).load_acquire(), first};
+            }
             start_in_slot_(slot, count);
             return FreePlace{slot, run_(slot).run.first};
         }
@@ -1258,12 +1262,25 @@ private:
     [[nodiscard, gnu::noinline]] ShortTake take_slot_short_(std::uint32_t count) noexcept {
         note_room_(count);
         RunSlot const slot = pick_slot_(written_part_(count), count);
-        if (slot == RunSlot::none) return ShortTake{kNoGranule, ShortEnd::missed};
+        if (slot == RunSlot::none) {
+            std::uint32_t const noted = cut_noted_(count);
+            return ShortTake{noted, noted == kNoGranule ? ShortEnd::missed : ShortEnd::placed};
+        }
         start_in_slot_(slot, count);
         std::uint32_t const first = run_(slot).run.first;
         if (count > run_(slot).list) return ShortTake{first, ShortEnd::placed};
         turn_.end();
         return ShortTake{first, ShortEnd::owned};
+    }
+    // Makes a block of the place of an earlier one of the same count, whose frames are still there, and gives its first
+    // granule or none.  Before the first slot of a size, the program had that place, so a new room would take the frames of
+    // its written part a second time.  The block becomes a slot at its give (start_slot).  Complexity: as find_noted_.
+    [[nodiscard, gnu::noinline]] std::uint32_t cut_noted_(std::uint32_t count) noexcept {
+        std::uint32_t is_warm = 0;
+        Spot const spot = find_noted_(count, is_warm);
+        if (spot.hole == RunSlot::none || is_warm == 0) return kNoGranule;
+        static_cast<void>(cut_(spot.hole, GranuleRun{spot.first, count}));
+        return spot.first;
     }
     // The list of a slot by its written granules: four lists for each power of two, and the list 0 for a slot with no frame.
     [[nodiscard]] CRUCIBLE_INLINE static std::uint32_t slot_list_of_(std::uint32_t written) noexcept {
