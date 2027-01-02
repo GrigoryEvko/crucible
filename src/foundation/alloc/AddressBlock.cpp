@@ -96,7 +96,7 @@ AddressWord take_of_address_cold_(core::ByteCount bytes) noexcept {
 }
 
 AddressWord take_large_of_address_(core::ByteCount bytes) noexcept {
-    AddressWord const block = process_large_blocks.take(bytes);
+    AddressWord const block = AmbientBlockDoor::try_take_large(bytes);
     if (block == AddressWord{0}) [[unlikely]] {
         return take_of_address_cold_(bytes);
     }
@@ -111,7 +111,10 @@ bool holds_address_(AddressWord first) noexcept {
 
 void release_address_cold_(AddressWord first) noexcept {
     AddressWord const word = strip_tag(first);
-    if (process_large_blocks.try_give_address(word)) return;
+    if (GranuleRun const run = process_large_blocks.run_of_address(word); !run.is_empty()) {
+        AmbientBlockDoor::give_large(current_front(), run);
+        return;
+    }
     offset_in_window(word).match(
         [word](core::ByteCount offset) noexcept {
             AmbientBlockDoor::release(word, slot_bytes(class_of_slot(word, offset)));

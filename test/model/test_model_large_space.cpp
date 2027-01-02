@@ -9,6 +9,7 @@
 //   stack when it is not.  Then the space is one hole.
 //   A give beside a take of the same count.  The take gets the place of the block, or a place past the last block.
 //   A give while the turn is busy beside the end of that turn and one more take.
+//   A thread that keeps its block and takes it again beside a give of each neighbor.  No other owner gets the block.
 //   A step of the purge beside a take and a give of the free block that is due.  The word of a granule becomes zero in
 //   the call of the kernel, and no owner has the granule then.
 //
@@ -77,7 +78,8 @@ public:
         return run;
     }
     void give(GranuleRun run) noexcept {
-        if (!space_.try_give(run, kOwnMark)) ::fixy::fatal("the space refused a live block");
+        if (!space_.holds_block(run)) ::fixy::fatal("the space refused a live block");
+        space_.give_whole(run, kOwnMark);
     }
 
     void write(GranuleRun run, std::uint32_t word) noexcept {
@@ -179,6 +181,32 @@ void run_give_beside_a_busy_turn(model::Run run) noexcept {
     program.check_end(run, 2);
 }
 
+// The gives of the neighbors read the records of the block while its owner changes them with no turn.
+void run_kept_block_beside_gives(model::Run run) noexcept {
+    Program program{};
+    GranuleRun const low = program.take(kBlock);
+    GranuleRun const block = program.take(kBlock);
+    GranuleRun const high = program.take(kBlock);
+    program.write(block, 1);
+    run.threads(
+        [&]() noexcept {
+            program.space().keep(block);
+            program.space().take_kept(block);
+            run.require(program.holds(block, 1), "a different thread wrote a granule of a kept block");
+            program.write(block, 2);
+            program.space().keep(block);
+            program.space().give_whole(block, kOwnMark);
+        },
+        [&]() noexcept {
+            program.give(low);
+            program.give(high);
+            GranuleRun const own = program.take(kBlock);
+            program.write(own, 3);
+            run.require(program.holds(own, 3), "two blocks share a granule");
+        });
+    program.check_end(run, 1);
+}
+
 void run_purge_beside_a_take(model::Run run) noexcept {
     Program program{};
     GranuleRun const block = program.take(kBlock);
@@ -218,6 +246,7 @@ int main() {
     expect_success("two gives", run_two_gives);
     expect_success("a give beside a take", run_give_beside_a_take);
     expect_success("a give beside a busy turn", run_give_beside_a_busy_turn);
+    expect_success("a kept block beside gives", run_kept_block_beside_gives);
     expect_success("a purge beside a take", run_purge_beside_a_take);
     expect_failure("a call with no list", "a data race", run_call_with_no_list);
     return 0;

@@ -10,6 +10,14 @@
 //                           the same with a zero in each byte
 //     blocks.try_give(first, bytes)
 //                           frees the block, or gives false for an address outside of the spaces
+//     blocks.run_to_give(first, bytes), blocks.give(run)
+//                           the two parts of try_give: the run of the block, or the empty run for an address
+//                           outside of the spaces, and the block back to its space
+//     blocks.run_of_address(first)
+//                           the run of the live block that starts at the address, or the empty run
+//     blocks.keep(run), blocks.take_kept(run)
+//                           a block that a thread keeps for its next take, and its address at that take (the kept
+//                           block of foundation/alloc/AmbientBlock.h)
 //     blocks.try_give_address(first), blocks.holds(first)
 //                           the same for a caller that knows only the address: false when no block starts there.
 //                           And true for an address inside of the spaces
@@ -129,19 +137,45 @@ public:
     // end the process.  Complexity: O(1), and one more join for each block that came back during the turn of a different
     // thread.
     [[nodiscard]] CRUCIBLE_INLINE bool try_give(AddressWord first, ::foundation::core::ByteCount bytes) noexcept {
+        GranuleRun const run = run_to_give(first, bytes);
+        if (run.is_empty()) return false;
+        give(run);
+        return true;
+    }
+    // The checks of the give above.  Complexity: O(1).
+    [[nodiscard]] CRUCIBLE_INLINE GranuleRun run_to_give(AddressWord first,
+                                                         ::foundation::core::ByteCount bytes) const noexcept {
         std::uint64_t const offset = static_cast<std::uint64_t>(first) - first_address_.load_acquire();
-        if (offset >= open_bytes_.load_acquire()) return false;
+        if (offset >= open_bytes_.load_acquire()) return GranuleRun{};
         GranuleRun const run{::foundation::core::wrapping_narrow<std::uint32_t>(offset / kGranuleBytes),
                              granules_of_(bytes)};
-        // The next owner can have the bytes right after the give, so the poison comes before it.
-        ::foundation::os::poison_bytes(bytes_at_(static_cast<std::uint64_t>(first)), run.count * kGranuleBytes);
-        if (offset % kGranuleBytes != 0 || !spaces_[run.first / kSpaceGranules].try_give(run, own_mark_())) [[unlikely]]
+        if (offset % kGranuleBytes != 0 || !spaces_[run.first / kSpaceGranules].holds_block(run)) [[unlikely]]
             refuse_give_(first, bytes);
-        return true;
+        return run;
+    }
+    // The block back to its space.  Complexity: that of try_give.
+    CRUCIBLE_INLINE void give(GranuleRun run) noexcept {
+        // The next owner can have the bytes right after the give, so the poison comes before it.
+        poison_run_(run);
+        spaces_[run.first / kSpaceGranules].give_whole(run, own_mark_());
+    }
+    // The granules that hold the bytes of a block.
+    [[nodiscard]] CRUCIBLE_INLINE static std::uint32_t granules_of(::foundation::core::ByteCount bytes) noexcept {
+        return granules_of_(bytes);
+    }
+    // The two steps of a kept block.  Complexity: O(1), one store.
+    CRUCIBLE_INLINE void keep(GranuleRun run) noexcept {
+        poison_run_(run);
+        spaces_[run.first / kSpaceGranules].keep(run);
+    }
+    [[nodiscard]] CRUCIBLE_INLINE AddressWord take_kept(GranuleRun run) noexcept {
+        spaces_[run.first / kSpaceGranules].take_kept(run);
+        return address_of_(run);
     }
 
     // The record of the block has the count, so this give asks for none.  Complexity: one load more than the give above.
     [[nodiscard]] bool try_give_address(AddressWord first) noexcept;
+    [[nodiscard]] GranuleRun run_of_address(AddressWord first) const noexcept;
     [[nodiscard]] bool holds(AddressWord first) const noexcept {
         return static_cast<std::uint64_t>(first) - first_address_.load_acquire() < open_bytes_.load_acquire();
     }
@@ -238,6 +272,10 @@ private:
         old.add_run(GranuleRun{taken.first, count});
         return address_of_(GranuleRun{taken.first, count});
     }
+    CRUCIBLE_INLINE void poison_run_(GranuleRun run) const noexcept {
+        ::foundation::os::poison_bytes(bytes_at_(first_address_.load_acquire() + run.first * kGranuleBytes),
+                                       run.count * kGranuleBytes);
+    }
     // The address of a run, whose bytes the owner can write from here on.
     [[nodiscard]] CRUCIBLE_INLINE AddressWord address_of_(GranuleRun run) const noexcept {
         std::uint64_t const address = first_address_.load_acquire() + run.first * kGranuleBytes;
@@ -301,8 +339,6 @@ private:
     [[nodiscard]] bool open_table_(std::uint32_t index) noexcept;
     [[nodiscard]] bool open_part_(std::uint64_t offset, std::uint64_t bytes) noexcept;
     void fill_ahead_(std::uint32_t index) noexcept;
-    // The live block that starts at the address of the spaces, or the empty run.
-    [[nodiscard]] GranuleRun block_at_(AddressWord first) const noexcept;
     // Ends the process for an address that begins no block of the bytes.
     [[noreturn, gnu::cold, gnu::noinline]] void refuse_give_(AddressWord first,
                                                              ::foundation::core::ByteCount bytes) const noexcept;

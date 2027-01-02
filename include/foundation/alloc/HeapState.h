@@ -210,6 +210,8 @@
 //   turn waits for the tick, which reads the bins too.
 //   The count of the slow paths decides, and not a clock, so the same calls give the same
 //   addresses (DetSafe).
+//   Each turn also gives the kept large block home (the kept block of
+//   foundation/alloc/AmbientBlock.h).
 //
 // Page steps
 //   A heap gives its free pages back to the kernel once for each flip of the
@@ -1171,6 +1173,8 @@ private:
     // starts for these classes with the active class alone.  Complexity: O(1), and at such a
     // turn one read of each bin and O(m) for m blocks.
     void run_idle_turn_(::foundation::core::Option<SizeClass> active) noexcept;
+    // Gives the kept large block home (the kept block of foundation/alloc/AmbientBlock.h).  Complexity: O(1).
+    void give_kept_large_() noexcept;
     [[gnu::cold, gnu::noinline]] void give_idle_bins_(IdleClasses const& used) noexcept;
 
     // The tick (Remote.cpp): posts each open envelope of the outbox, starts a drain

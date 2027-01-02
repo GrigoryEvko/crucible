@@ -60,6 +60,8 @@
 
 #include <foundation/Platform.h>
 #include <foundation/alloc/ChunkMap.h>
+#include <foundation/alloc/LargeBlocks.h>
+#include <foundation/alloc/LargeSpace.h>
 #include <foundation/alloc/Layout.h>
 #include <foundation/alloc/Metadata.h>
 #include <foundation/alloc/Records.h>
@@ -181,12 +183,20 @@ void HeapState::run_idle_turn_(core::Option<SizeClass> active) noexcept {
     IdleClasses const used = core::mint_bit_set_from_bits<kIdleClassCount>(
                                  core::wrapping_narrow<IdleWord>(active_classes_.bits() >> (kFirstIdleClass - 1)))
                                  .expect("the shift leaves one bit for each class of the set");
+    give_kept_large_();
     // At a tick, a bin whose last blocks came back with no flush goes home too.
     bool const is_tick = front_.ticks().word() % kHeapTickPeriod == 0;
     if (is_tick || !last_used_.is_subset_of(used)) give_idle_bins_(used);
     last_used_ = used;
     active_classes_.intersect(kClassesOfTicks);
     note_active_(active);
+}
+
+void HeapState::give_kept_large_() noexcept {
+    auto const kept = __builtin_bit_cast(GranuleRun, front_.kept_large_());
+    if (kept.is_empty()) return;
+    front_.set_kept_large_(KeptLarge::none);
+    process_large_blocks.give(kept);
 }
 
 void HeapState::give_idle_bins_(IdleClasses const& used) noexcept {
@@ -320,6 +330,7 @@ void HeapState::give_back_words_(SizeClass size_class, AddressWord const* first,
 
 void HeapState::flush_bins() noexcept {
     if (is_sentinel(*this)) return;
+    give_kept_large_();
     pass_gate_([this]() noexcept {
         // The blocks of the bins free pages, so the purger starts the steps of the rest again (the visits).
         look_epoch_.store_release(alloc_root_.told_epoch(claimed_()));

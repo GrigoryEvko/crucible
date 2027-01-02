@@ -390,6 +390,7 @@ LargeSpace::Census LargeBlocks::census() const noexcept {
         if (!space.is_started()) continue;
         LargeSpace::Census const one = space.census();
         sum.blocks += one.blocks;
+        sum.kept += one.kept;
         sum.holes += one.holes;
         sum.free_granules += one.free_granules;
         sum.framed_granules += one.framed_granules;
@@ -398,7 +399,8 @@ LargeSpace::Census LargeBlocks::census() const noexcept {
     return sum;
 }
 
-GranuleRun LargeBlocks::block_at_(AddressWord first) const noexcept {
+GranuleRun LargeBlocks::run_of_address(AddressWord first) const noexcept {
+    if (!holds(first)) return GranuleRun{};
     std::uint64_t const offset = static_cast<std::uint64_t>(first) - first_address_.load_acquire();
     auto const granule = core::wrapping_narrow<std::uint32_t>(offset / kGranuleBytes);
     LargeSpace const& space = spaces_[granule / kSpaceGranules];
@@ -407,14 +409,14 @@ GranuleRun LargeBlocks::block_at_(AddressWord first) const noexcept {
 }
 
 bool LargeBlocks::try_give_address(AddressWord first) noexcept {
-    if (!holds(first)) return false;
-    GranuleRun const run = block_at_(first);
+    GranuleRun const run = run_of_address(first);
     if (run.is_empty()) return false;
-    return try_give(first, core::ByteCount{run.count * kGranuleBytes});
+    give(run);
+    return true;
 }
 
 void LargeBlocks::refuse_give_(AddressWord first, core::ByteCount bytes) const noexcept {
-    if (!block_at_(first).is_empty()) {
+    if (!run_of_address(first).is_empty()) {
         core::fatal(
             "foundation: a release of {} bytes gave back the block of more than 128 KiB at the address {}, which "
             "holds another count of granules of 64 KiB, so the count of the release is wrong",
@@ -437,8 +439,9 @@ LargeSpace::Census LargeSpace::census() const noexcept {
         GranuleRecord const& own = record_(at);
         std::uint32_t const state = own.state.load_acquire();
         GranuleRun const run{at, own.count};
-        // A block on the stack changed only its first record.
-        std::uint32_t const last = state == kReturned && run.count > 1 ? kLive : state;
+        // A block on the stack and a kept one changed only their first record.
+        bool const has_live_tail = (state == kReturned || state == kKept) && run.count > 1;
+        std::uint32_t const last = has_live_tail ? kLive : state;
         bool const has_end = !run.is_empty() && run.count <= top() - at && record_(run.end() - 1).count == run.count
                           && state_of_(run.end() - 1) == last;
         if (!has_end) {
@@ -451,7 +454,7 @@ LargeSpace::Census LargeSpace::census() const noexcept {
             // Two holes beside each other have one hole for the two.
             sum.is_whole = sum.is_whole && state_of_(at - 1) != kHole;
         } else {
-            ++sum.blocks;
+            ++(state == kKept ? sum.kept : sum.blocks);
         }
         each_word_(run, [this, &sum, state](std::uint32_t word, std::uint64_t mask) noexcept {
             GranuleBits const& bits = bits_at_(word);

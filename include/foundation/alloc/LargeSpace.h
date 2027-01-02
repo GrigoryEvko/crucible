@@ -21,8 +21,12 @@
 //                        the same two steps for a place that needs no call of the kernel, or no granule
 //     space.note_frames(run, old)
 //                        tells that the owner of the run can write it, and counts the granules with no frame before
-//     space.try_give(run, own)
-//                        the whole give of a block, with its turn, or false for a run that is no block
+//     space.holds_block(run)
+//                        true when the run is a live block, for the thread that gives it
+//     space.give_whole(run, own)
+//                        the whole give of a block, with its turn
+//     space.keep(run), space.take_kept(run)
+//                        the two steps of a block that a thread keeps for its next take, with no turn
 //     space.give(run)    the block back into the holes
 //     space.push(run)    the block onto the stack of the turn, for a thread that has no turn
 //     space.drain()      gives each block of that stack
@@ -412,21 +416,26 @@ public:
         return is_live ? GranuleRun{granule, own.count} : GranuleRun{};
     }
 
-    // The whole give of a block.  The owner of the block calls it with no turn.  It gives false for a run that is no block
-    // and changes nothing then.  It is one function, as take_short.  Complexity: O(1), and one more join for each block of
-    // the stack.
-    [[nodiscard, gnu::noinline]] bool try_give(GranuleRun run, TurnMark own) noexcept {
-        if (run.first >= top() || !is_block(run)) [[unlikely]]
-            return false;
+    // True when the run is a live block of the space.  The caller has no turn, and the run can be a wrong one.
+    // Complexity: O(1).
+    [[nodiscard]] CRUCIBLE_INLINE bool holds_block(GranuleRun run) const noexcept {
+        return run.first < top() && is_block(run);
+    }
+    // The whole give of a live or of a kept block.  Its owner calls it with no turn.  It is one function, as take_short.
+    // Complexity: O(1), and one more join for each block of the stack.
+    [[gnu::noinline]] void give_whole(GranuleRun run, TurnMark own) noexcept {
         if (!turn_.try_take(own)) [[unlikely]] {
             push(run);
-            return true;
+            return;
         }
         drain();
         give(run);
         turn_.end();
-        return true;
     }
+    // The owner of a live block keeps it for its next take, and takes it again.  A kept block has its granules and its
+    // frames as a live one, and no give of it is right.  The owner calls them with no turn.  Complexity: O(1), one store.
+    CRUCIBLE_INLINE void keep(GranuleRun run) noexcept { record_(run.first).state.store_release(kKept); }
+    CRUCIBLE_INLINE void take_kept(GranuleRun run) noexcept { record_(run.first).state.store_release(kLive); }
     // Complexity: O(1).
     CRUCIBLE_INLINE void give(GranuleRun run) noexcept {
         join_(run);
@@ -498,6 +507,8 @@ public:
     // The counts of the space for a test.  Complexity: O(n) for n runs and words.
     struct Census final {
         std::uint32_t blocks = 0;
+        // The blocks that a thread keeps for its next take, which blocks leaves out.
+        std::uint32_t kept = 0;
         std::uint32_t holes = 0;
         std::uint32_t free_granules = 0;
         std::uint32_t framed_granules = 0;
@@ -510,6 +521,7 @@ private:
     static constexpr std::uint32_t kHole = 1;
     static constexpr std::uint32_t kLive = 2;
     static constexpr std::uint32_t kReturned = 3;
+    static constexpr std::uint32_t kKept = 4;
     static constexpr std::uint32_t kInner = 8;
     static constexpr std::uint32_t kTail = 16;
 
