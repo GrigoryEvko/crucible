@@ -543,7 +543,7 @@
 //     keeps the closure counts as one that runs it (fail closed).
 //     A closure can write a const object too, through a mutable member that keeps a borrow
 //     (can_keep_borrow).  When it captures the name of an element, each object that the name
-//     can stand for is a holder (keepers_of).
+//     can stand for is a holder (keeping_captures).
 //     The units closure_stores and captured_members of the plant plant-stale-borrows and of
 //     the control control-live-borrows pin these forms.
 //
@@ -11776,7 +11776,7 @@ private:
     // that can hold a borrow.  A capture of a local reference, as the element of a range loop, gives
     // each object that the reference can name (places_that_own).
     // Complexity: the captures times the loans of such a reference.
-    std::vector<Loan> keepers_of(const std::vector<int>& held) const {
+    std::vector<Loan> keeping_captures(const std::vector<int>& held) const {
         std::vector<Loan> found;
         for (int const at : held) {
             const Loan& capture = loans_[at];
@@ -11809,7 +11809,7 @@ private:
     void note_closure_stores(const std::vector<Argument>& arguments) {
         for (std::size_t index = 0; state_.is_reachable && index < arguments.size(); ++index) {
             std::vector<int> const held = arguments[index].loans;
-            for (const Loan& keeper : keepers_of(held)) {
+            for (const Loan& keeper : keeping_captures(held)) {
                 tree const holder = class_at(keeper.place);
                 std::uint64_t const key = capture_key(keeper.closure, keeper.field);
                 for (int other : held) {
