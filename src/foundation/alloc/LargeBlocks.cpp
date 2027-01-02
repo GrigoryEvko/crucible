@@ -75,14 +75,16 @@ bool LargeBlocks::clear_slot_(AddressWord block, core::ByteCount bytes, std::uin
                               OldRuns const& old) noexcept {
     std::uint32_t count = 0;
     old.each([&count](GranuleRun run) noexcept { count += run.count; });
-    if (count <= written) return false;
+    // The habit asked about a page an eighth of the written part behind that part, and it knows of no write from there on.
+    std::uint32_t const kept = written + written / 8;
+    if (count <= kept) return false;
     os::Reservation& range = *reservation_.get();
     std::uint64_t const offset = static_cast<std::uint64_t>(block) - first_address_();
     os::CommittedRange const rest =
-        committed_part(range, offset + written * kGranuleBytes, std::uint64_t{count - written} * kGranuleBytes);
+        committed_part(range, offset + kept * kGranuleBytes, std::uint64_t{count - kept} * kGranuleBytes);
     if (range.decommit(rest, os::PurgeKind::dont_need).is_err()) return false;
     OldRuns front{};
-    front.add_run(GranuleRun{core::wrapping_narrow<std::uint32_t>(offset / kGranuleBytes), written});
+    front.add_run(GranuleRun{core::wrapping_narrow<std::uint32_t>(offset / kGranuleBytes), kept});
     clear_old_(block, bytes, front);
     return true;
 }

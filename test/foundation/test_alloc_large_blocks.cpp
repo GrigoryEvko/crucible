@@ -1013,6 +1013,30 @@ void half_empty_size_keeps_its_place(TestRunnerCtx const& test) {
     pass(test, "  half_empty_size_keeps_its_place: PASSED\n");
 }
 
+// A program writes four fifths of each block, so the size counts as one of three quarters.  A zeroed block in its slot keeps
+// the pages that the program writes behind the three quarters, and the next writes need no new page.  The case runs before each
+// other one, because the size must learn this habit first.
+void zeroed_block_in_a_slot_keeps_the_pages_of_its_program(TestRunnerCtx const& test) {
+    run_child(test, [&test] noexcept {
+        constexpr std::size_t kBytes = 64 * kMiB;
+        constexpr std::size_t kWritten = kBytes / 5 * 4;
+        for (int step = 0; step < 60; ++step) {
+            alloc::AddressWord const block = take(kBytes);
+            write_words(test, block, kWritten, kPageBytes, 6);
+            give(test, block, kBytes);
+        }
+        CRUCIBLE_TEST_ASSERT(test, census().slots != 0 && census().is_whole);
+        alloc::AddressWord const block = alloc::process_large_blocks.take_zeroed(core::ByteCount{kBytes});
+        std::uint64_t const before = resident_at(test, block, kBytes);
+        write_words(test, block, kWritten, kPageBytes, 7);
+        CRUCIBLE_TEST_ASSERT(test, resident_at(test, block, kBytes) < before + kMiB);
+        CRUCIBLE_TEST_ASSERT(test,
+                             holds_words(test, alloc::AddressWord{raw(block) + 8}, kBytes - kPageBytes, kPageBytes, 0));
+        give(test, block, kBytes);
+    });
+    pass(test, "  zeroed_block_in_a_slot_keeps_the_pages_of_its_program: PASSED\n");
+}
+
 // A block in a slot can have the bytes of an earlier full block.  The kernel takes the pages behind the written part back,
 // so the zeroed block reads zero and has no page there.
 void zeroed_block_in_a_slot_has_no_old_page(TestRunnerCtx const& test) {
@@ -1768,6 +1792,7 @@ void run_each_case_of_one_thread() noexcept {
     worst_order_adds_two_mappings(test);
     refused_move_ends_the_moves(test);
     // This case writes one page of each block.  So it comes last, because the blocks after it get slots.
+    zeroed_block_in_a_slot_keeps_the_pages_of_its_program(test);
     blocks_start_at_granules(test);
 }
 

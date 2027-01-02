@@ -66,8 +66,9 @@
 //   When such a program begins to fill its blocks, the pages of each dying slot move to the end of the space.  One call of
 //   the kernel does it with no copy, and it counts as a move (the frames for a chunk).  When two mappings hold the slot, a
 //   first move takes the pages before the border, and a second one takes the pages behind it.
-//   A zeroed block in a slot can have old bytes in each of its pages.  The kernel takes the pages behind the written part
-//   back, which is faster than a clear of them, and the program gets no frame that it does not use.
+//   A zeroed block in a slot can have old bytes in each of its pages.  The kernel takes the pages from the place on that the
+//   habit asked about (foundation/alloc/BlockHabit.h), which is faster than a clear of them.  The pages between the written
+//   part and that place stay, because a program that writes them each time would take a page fault for each of them.
 //
 // Locked memory
 //   A program can lock its memory with mlockall, and the kernel then gives each page that the process can write a frame.
@@ -403,7 +404,7 @@ private:
     // The turn of a space of the group, whose first space was busy, or kSpaceCount when a fork cut off each turn.
     // Complexity: O(n) for n looks at the turns, until one is free.
     [[nodiscard, gnu::cold, gnu::noinline]] std::uint32_t wait_for_space_(std::uint32_t group) noexcept;
-    // Gives the frames of a block in a slot behind the written granules back to the kernel, and writes zero over the ones
+    // Gives the frames of a block in a slot that its program does not write back to the kernel, and writes zero over the ones
     // before.  False when the kernel refuses, such as for locked memory, and the block is as before then.
     [[nodiscard]] bool clear_slot_(AddressWord block, ::foundation::core::ByteCount bytes, std::uint32_t written,
                                    OldRuns const& old) noexcept;
