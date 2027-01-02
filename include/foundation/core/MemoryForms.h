@@ -15,6 +15,11 @@
 //   compare_bytes_(left, right, size) the difference of the first two
 //                                     different bytes as unsigned char, as an
 //                                     int, or 0 for equal ranges
+//   find_byte_(text, size, byte)      the position of the first byte equal to byte,
+//                                     or size when the range holds none
+//   find_bytes_(text, size, needle, needle_size)
+//                                     the position of the first run equal to the
+//                                     needle, or size when the range holds none
 //   copy_by_builtin_<Relation>(to, from, size)
 //   fill_by_builtin_(to, value, size) the builtin of GCC, for a typed entry in
 //                                     its caller
@@ -53,6 +58,15 @@
 //   and a longer range takes a loop of four vectors with one test, then the
 //   four vectors at its end.  The first set bit of a mask is the first byte
 //   that differs.  On aarch64 a loop of words takes a longer compare.
+//
+//   A search tests the starts of one unit at a time.  A unit has 32 bytes with
+//   AVX2, 16 bytes with SSE2 and 8 bytes on aarch64.  The last unit ends at the last
+//   start, so it shares some starts with the unit before it.  A range with fewer
+//   starts takes the next narrower unit, and fewer than eight starts take one byte
+//   at a time.  A long search of a byte takes four units with one test.
+//   The search of a run loads two units for the same starts: the bytes at the first
+//   character of the needle and the ones at its last character.  Only a start where
+//   both are equal takes a compare of the bytes between them.
 //
 // A chunk is the widest register of the level (CRUCIBLE_SIMD_TARGET of
 // foundation/Platform.h): 64 bytes with AVX-512F, 32 bytes with AVX, and 16
@@ -1855,6 +1869,203 @@ unequal_bytes_(unsigned char const* left, unsigned char const* right, std::size_
 }
 
 #endif
+
+// The widest unit of a search (the size classes).
+#if defined(__x86_64__)
+inline constexpr std::size_t kSearchBytes = kCompareBytes;
+#else
+inline constexpr std::size_t kSearchBytes = 8;
+#endif
+
+// The bytes of a word that are zero: the top bit of each one.  No sum of two parts of 7 bits
+// carries into the next byte, so each bit is exact.
+[[nodiscard, gnu::always_inline]] inline std::uint64_t zero_bytes_of_word_(std::uint64_t word) noexcept {
+    constexpr std::uint64_t low_bits = 0x7F7F7F7F7F7F7F7FU;
+    return ~(((word & low_bits) + low_bits) | word | low_bits);
+}
+
+// The bytes of a unit that are equal to the byte of a second unit, in the order of the
+// addresses: one bit for each byte on x86-64, and the top bit of each byte of a word on
+// aarch64.  On x86-64 a unit of 8 bytes stands in the low half of a vector.
+template <std::size_t Width>
+[[nodiscard, gnu::always_inline]] inline std::uint64_t
+equal_bytes_mask_(unsigned char const* at, typename MemoryUnit<Width>::type wanted) noexcept {
+    typename MemoryUnit<Width>::type const difference = load_unit_<Width>(at) ^ wanted;
+#if defined(__x86_64__)
+    if constexpr (Width == 8) {
+        return ~nonzero_mask_<16>(typename MemoryUnit<16>::type{difference, 0}) & 0xFFU;
+    } else {
+        return ~nonzero_mask_<Width>(difference) & (Width == 16 ? 0xFFFFU : 0xFFFFFFFFU);
+    }
+#else
+    return zero_bytes_of_word_(difference);
+#endif
+}
+
+// A unit whose bytes are all byte.
+template <std::size_t Width>
+[[nodiscard, gnu::always_inline]] inline typename MemoryUnit<Width>::type unit_of_byte_(unsigned char byte) noexcept {
+    return typename MemoryUnit<Width>::type{} + 0x0101010101010101U * byte;
+}
+
+// The place of the first byte of a mask of equal_bytes_mask_.
+template <std::size_t Width>
+[[nodiscard, gnu::always_inline]] inline std::size_t first_place_(std::uint64_t mask) noexcept {
+    std::size_t const zeros = __builtin_bit_cast(unsigned, __builtin_ctzll(mask));
+#if defined(__x86_64__)
+    return zeros;
+#else
+    return zeros / 8;
+#endif
+}
+
+// The search of a byte in at least one unit of Width bytes.
+template <std::size_t Width>
+[[nodiscard, gnu::always_inline]] inline std::size_t find_byte_in_units_(unsigned char const* text, std::size_t size,
+                                                                         unsigned char byte) noexcept {
+    typename MemoryUnit<Width>::type const wanted = unit_of_byte_<Width>(byte);
+    for (std::size_t at = 0; at + Width < size; at += Width) {
+        std::uint64_t const mask = equal_bytes_mask_<Width>(text + at, wanted);
+        if (mask != 0) return at + first_place_<Width>(mask);
+    }
+    std::size_t const last = size - Width;
+    std::uint64_t const mask = equal_bytes_mask_<Width>(text + last, wanted);
+    return mask == 0 ? size : last + first_place_<Width>(mask);
+}
+
+// The bytes of a unit that differ from wanted, as bytes whose least one is zero when the unit
+// holds wanted.
+#if defined(__x86_64__)
+typedef unsigned char SearchUnit __attribute__((vector_size(kSearchBytes)));
+
+[[nodiscard, gnu::always_inline]] inline SearchUnit search_difference_(unsigned char const* at,
+                                                                       SearchUnit wanted) noexcept {
+    return __builtin_bit_cast(SearchUnit, load_unit_<kSearchBytes>(at)) ^ wanted;
+}
+
+[[nodiscard, gnu::always_inline]] inline SearchUnit least_bytes_(SearchUnit left, SearchUnit right) noexcept {
+    return left < right ? left : right;
+}
+#endif
+
+// True when one of the four units from at on holds the byte of wanted.  On x86-64 the four
+// take one test: the least byte of their differences is zero then.
+[[nodiscard, gnu::always_inline]] inline bool
+is_byte_in_four_(unsigned char const* at, typename MemoryUnit<kSearchBytes>::type wanted) noexcept {
+    constexpr std::size_t width = kSearchBytes;
+#if defined(__x86_64__)
+    SearchUnit const bytes = __builtin_bit_cast(SearchUnit, wanted);
+    SearchUnit const low = least_bytes_(search_difference_(at, bytes), search_difference_(at + width, bytes));
+    SearchUnit const high =
+        least_bytes_(search_difference_(at + 2 * width, bytes), search_difference_(at + 3 * width, bytes));
+    std::uint64_t const held =
+        nonzero_mask_<width>(__builtin_bit_cast(typename MemoryUnit<width>::type, least_bytes_(low, high)));
+    return held != (width == 16 ? 0xFFFFU : 0xFFFFFFFFU);
+#else
+    return (equal_bytes_mask_<width>(at, wanted) | equal_bytes_mask_<width>(at + width, wanted)
+            | equal_bytes_mask_<width>(at + 2 * width, wanted) | equal_bytes_mask_<width>(at + 3 * width, wanted))
+        != 0;
+#endif
+}
+
+// The search of a byte in more than four units, in turns of four units.  The units after the
+// last turn, or those of the turn that holds the byte, take one test each.
+[[nodiscard, gnu::noinline]] inline std::size_t find_byte_long_(unsigned char const* text, std::size_t size,
+                                                                unsigned char byte) noexcept {
+    constexpr std::size_t width = kSearchBytes;
+    typename MemoryUnit<width>::type const wanted = unit_of_byte_<width>(byte);
+    std::size_t at = 0;
+    while (at + 4 * width < size && !is_byte_in_four_(text + at, wanted)) {
+        at += 4 * width;
+    }
+    return at + find_byte_in_units_<width>(text + at, size - at, byte);
+}
+
+// The shortest classes come first, as in compare_bytes_, because most texts are short.
+[[nodiscard, gnu::always_inline]] inline std::size_t find_byte_(unsigned char const* text, std::size_t size,
+                                                                unsigned char byte) noexcept {
+    if (size < 8) {
+        std::size_t at = 0;
+        while (at < size && text[at] != byte)
+            ++at;
+        return at;
+    }
+#if defined(__x86_64__)
+    if (size < 16) return find_byte_in_units_<8>(text, size, byte);
+#endif
+#if defined(__AVX2__)
+    if (size < 32) return find_byte_in_units_<16>(text, size, byte);
+#endif
+    if (size <= 4 * kSearchBytes) return find_byte_in_units_<kSearchBytes>(text, size, byte);
+    return find_byte_long_(text, size, byte);
+}
+
+// True when the two words of Width bytes at the ends of two runs of size bytes are equal.  Two
+// runs of Width to 2 * Width bytes are then the same.
+template <std::size_t Width>
+[[nodiscard, gnu::always_inline]] inline bool has_equal_ends_(unsigned char const* left, unsigned char const* right,
+                                                              std::size_t size) noexcept {
+    return load_unit_<Width>(left) == load_unit_<Width>(right)
+        && load_unit_<Width>(left + size - Width) == load_unit_<Width>(right + size - Width);
+}
+
+// True when the needle stands at a place whose first and last byte are those of the needle.
+// Most needles are short, and a text of repeated characters asks this at each place.  So a
+// needle of at most 16 bytes takes two words and not the general compare.
+[[nodiscard, gnu::always_inline]] inline bool is_needle_at_(unsigned char const* place, unsigned char const* needle,
+                                                            std::size_t needle_size) noexcept {
+    if (needle_size <= 2) return true;
+    if (needle_size < 4) return has_equal_ends_<2>(place, needle, needle_size);
+    if (needle_size <= 8) return has_equal_ends_<4>(place, needle, needle_size);
+    if (needle_size <= 16) return has_equal_ends_<8>(place, needle, needle_size);
+    return unequal_bytes_(place + 1, needle + 1, needle_size - 2) == 0;
+}
+
+// The search of a needle of two bytes or more with at least one unit of starts.  The
+// range has starts places where the needle can begin, so both loads of a unit of starts
+// end inside the range.
+template <std::size_t Width>
+[[nodiscard, gnu::always_inline]] inline std::size_t find_bytes_in_units_(unsigned char const* text, std::size_t size,
+                                                                          unsigned char const* needle,
+                                                                          std::size_t needle_size) noexcept {
+    std::size_t const starts = size - needle_size + 1;
+    std::size_t const last_byte = needle_size - 1;
+    typename MemoryUnit<Width>::type const first_wanted = unit_of_byte_<Width>(needle[0]);
+    typename MemoryUnit<Width>::type const last_wanted = unit_of_byte_<Width>(needle[last_byte]);
+    for (std::size_t at = 0;; at = at + 2 * Width < starts ? at + Width : starts - Width) {
+        std::uint64_t mask = equal_bytes_mask_<Width>(text + at, first_wanted)
+                           & equal_bytes_mask_<Width>(text + at + last_byte, last_wanted);
+        for (; mask != 0; mask &= mask - 1) {
+            std::size_t const start = at + first_place_<Width>(mask);
+            if (is_needle_at_(text + start, needle, needle_size)) return start;
+        }
+        if (at + Width >= starts) return size;
+    }
+}
+
+// The needle has from one byte to size bytes.  Complexity: linear in size for a needle whose
+// two ends are rare in the text, and size times needle_size at most.
+[[nodiscard, gnu::always_inline]] inline std::size_t find_bytes_(unsigned char const* text, std::size_t size,
+                                                                 unsigned char const* needle,
+                                                                 std::size_t needle_size) noexcept {
+    if (needle_size == 1) return find_byte_(text, size, needle[0]);
+    std::size_t const starts = size - needle_size + 1;
+    if (starts < 8) {
+        for (std::size_t start = 0; start < starts; ++start) {
+            if (text[start] == needle[0] && text[start + needle_size - 1] == needle[needle_size - 1]
+                && is_needle_at_(text + start, needle, needle_size))
+                return start;
+        }
+        return size;
+    }
+#if defined(__x86_64__)
+    if (starts < 16) return find_bytes_in_units_<8>(text, size, needle, needle_size);
+#endif
+#if defined(__AVX2__)
+    if (starts < 32) return find_bytes_in_units_<16>(text, size, needle, needle_size);
+#endif
+    return find_bytes_in_units_<kSearchBytes>(text, size, needle, needle_size);
+}
 
 }  // namespace CRUCIBLE_SIMD_TARGET
 

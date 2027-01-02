@@ -86,6 +86,7 @@ enum class MemoryPhase : std::uint8_t {
     fill,
     compare,
     places,
+    searches,
     fence,
     doors,
 };
@@ -396,6 +397,14 @@ struct LevelForms {
     [[nodiscard]] static bool is_equal(Runs runs, std::size_t size) noexcept {
         return forms::unequal_bytes_(runs.target, runs.source, size) == 0;
     }
+    [[nodiscard]] static std::size_t find_byte(unsigned char const* text, std::size_t size,
+                                               unsigned char byte) noexcept {
+        return forms::find_byte_(text, size, byte);
+    }
+    [[nodiscard]] static std::size_t find_bytes(unsigned char const* text, std::size_t size,
+                                                unsigned char const* needle, std::size_t needle_size) noexcept {
+        return forms::find_bytes_(text, size, needle, needle_size);
+    }
     [[maybe_unused]] static constexpr bool takes_threshold = true;
     [[maybe_unused]] static constexpr std::size_t first_copy = 0;
 };
@@ -454,6 +463,14 @@ struct EntryForms final {
     }
     [[nodiscard]] static bool is_equal(Runs runs, std::size_t size) noexcept {
         return ::foundation::os::equal_run<unsigned char>(runs.target, runs.source, size);
+    }
+    [[nodiscard]] static std::size_t find_byte(unsigned char const* text, std::size_t size,
+                                               unsigned char byte) noexcept {
+        return forms::find_byte_out_(text, size, byte);
+    }
+    [[nodiscard]] static std::size_t find_bytes(unsigned char const* text, std::size_t size,
+                                                unsigned char const* needle, std::size_t needle_size) noexcept {
+        return forms::find_bytes_out_(text, size, needle, needle_size);
     }
     [[maybe_unused]] static constexpr bool takes_threshold = true;
     [[maybe_unused]] static constexpr std::size_t first_copy = 0;
@@ -840,6 +857,127 @@ template <class Forms>
             }
         }
     }
+    return checks;
+}
+
+// The searches phase.
+
+// The sizes of a needle: each class of the compare of its middle up to two units.
+inline constexpr ::foundation::core::FixedArray<std::size_t, 9> kNeedleSizes{2, 3, 4, 7, 9, 17, 18, 34, 41};
+// The longest range that runs at each alignment: two turns of four units and one byte.
+inline constexpr std::size_t kSearchesTo = 257;
+// The bytes that the searches look for.  The bytes around one differ from it in one bit, the
+// lowest or the highest, so an error of a carry in a word gives a wrong place.
+inline constexpr ::foundation::core::FixedArray<unsigned char, 4> kWantedBytes{0x00, 0x80, 0x7F, 0x3A};
+
+// Fills a range with bytes that are not the wanted one, and the guards with the wanted one.
+[[gnu::no_sanitize_thread]] void write_searched(unsigned char* text, std::size_t size, unsigned char wanted) noexcept {
+    for (std::size_t at = 0; at < size; ++at)
+        text[at] = static_cast<unsigned char>(wanted ^ (at % 3 == 0 ? 0x80 : 0x01));
+    for (std::size_t at = 1; at <= kGuard; ++at) {
+        *(text - at) = wanted;
+        text[size - 1 + at] = wanted;
+    }
+}
+
+// The search of a byte at one place of the range: none, then one at a position, and then a
+// second one after it.
+template <class Forms>
+[[gnu::no_sanitize_thread]] void check_byte_at(unsigned char* text, std::size_t size, std::size_t offset,
+                                               unsigned char wanted, std::size_t at) noexcept {
+    unsigned char const kept = text[at];
+    unsigned char const kept_last = text[size - 1];
+    text[at] = wanted;
+    if (Forms::find_byte(text, size, wanted) != at) refuse("search of a byte", size, offset, wanted, at);
+    text[size - 1] = wanted;
+    if (Forms::find_byte(text, size, wanted) != at) refuse("search of the first byte", size, offset, wanted, at);
+    text[size - 1] = kept_last;
+    text[at] = kept;
+}
+
+template <class Forms>
+[[nodiscard]] std::uint64_t check_byte_searches(unsigned char* block, std::size_t size, std::size_t offset) noexcept {
+    unsigned char* const text = block + kGuard + offset;
+    unsigned char const wanted =
+        kWantedBytes.at(::foundation::core::Index<4>::check((size + offset) % 4).expect("a rest of 4"));
+    write_searched(text, size, wanted);
+    poison_guards(text, size);
+    if (Forms::find_byte(text, size, wanted) != size) refuse("search of no byte", size, offset, wanted, size);
+    std::uint64_t checks = 1;
+    std::size_t const step = offset % 16 == 0 ? 1 : 7;
+    for (std::size_t at = offset % step; at < size; at += step, ++checks)
+        check_byte_at<Forms>(text, size, offset, wanted, at);
+    if (size != 0) check_byte_at<Forms>(text, size, offset, wanted, size - 1);
+    unpoison_guards(text, size);
+    return checks;
+}
+
+// The search of a needle at a start.  Each start before it that has room holds the two ends of
+// the needle with a wrong byte between them, and the guard after the range goes on with the
+// needle, so a form that reads past the range finds one there.
+template <class Forms>
+[[nodiscard, gnu::no_sanitize_thread]] std::uint64_t
+check_needle_searches(Blocks const& blocks, std::size_t size, std::size_t offset, std::size_t needle_size) noexcept {
+    unsigned char* const needle = blocks.second + kGuard + offset;
+    for (std::size_t at = 0; at < needle_size; ++at)
+        needle[at] = static_cast<unsigned char>(0x80 + at * 3);
+    unsigned char* const text = blocks.first + kGuard + offset;
+    std::uint64_t checks = 0;
+    std::size_t const starts = size - needle_size + 1;
+    std::size_t const step = offset % 16 == 0 ? 1 : 5;
+    for (std::size_t start = offset % step; start <= starts; start += step, ++checks) {
+        write_searched(text, size, 0x3A);
+        for (std::size_t at = 0; at < kGuard; ++at)
+            text[size + at] = needle[(needle_size / 2 + at) % needle_size];
+        for (std::size_t at = 0; at < needle_size / 2; ++at)
+            text[size - needle_size / 2 + at] = needle[at];
+        for (std::size_t decoy = 0; needle_size > 2 && decoy + needle_size <= start; decoy += needle_size) {
+            for (std::size_t at = 0; at < needle_size; ++at)
+                text[decoy + at] = needle[at];
+            text[decoy + needle_size / 2] ^= 0x01;
+        }
+        bool const has_needle = start < starts;
+        if (has_needle)
+            for (std::size_t at = 0; at < needle_size; ++at)
+                text[start + at] = needle[at];
+        poison_guards(text, size);
+        poison_guards(needle, needle_size);
+        std::size_t const found = Forms::find_bytes(text, size, needle, needle_size);
+        unpoison_guards(needle, needle_size);
+        unpoison_guards(text, size);
+        if (found != (has_needle ? start : size)) refuse("search of a needle", size, offset, needle_size, start);
+    }
+    return checks;
+}
+
+// The zero bytes of a word, which only the searches of aarch64 read: each byte beside each
+// other one, at each place.
+[[nodiscard]] std::uint64_t check_words() noexcept {
+    std::uint64_t checks = 0;
+    for (std::uint64_t low = 0; low < 256; ++low) {
+        for (std::uint64_t high = 0; high < 256; ++high) {
+            for (unsigned place = 0; place < 7; ++place, ++checks) {
+                std::uint64_t const pair = low | high << 8U;
+                std::uint64_t const word = (pair << (place * 8)) | ~(std::uint64_t{0xFFFF} << (place * 8));
+                std::uint64_t const wanted = ((low == 0 ? 0x80U : 0U) | (high == 0 ? 0x8000U : 0U));
+                if (forms::zero_bytes_of_word_(word) != wanted << (place * 8))
+                    refuse("zero bytes of a word", 8, low, high, place);
+            }
+        }
+    }
+    return checks;
+}
+
+template <class Forms>
+[[nodiscard]] std::uint64_t run_searches(Blocks const& blocks) noexcept {
+    std::uint64_t checks = check_words();
+    for (std::size_t size = 0; size <= kSearchesTo; ++size)
+        for (std::size_t offset = 0; offset < kAlignments; ++offset)
+            checks += check_byte_searches<Forms>(blocks.first, size, offset);
+    for (std::size_t const needle_size : kNeedleSizes)
+        for (std::size_t size = needle_size; size <= needle_size + 2 * 32 + 2; ++size)
+            for (std::size_t const offset : kLongOffsets)
+                checks += check_needle_searches<Forms>(blocks, size, offset, needle_size);
     return checks;
 }
 
@@ -1338,6 +1476,7 @@ template <class Body>
         case MemoryPhase::move:
         case MemoryPhase::compare:
         case MemoryPhase::places:
+        case MemoryPhase::searches:
         default:
             ::foundation::core::fatal("the forms of two ranges apart have the phases copy, fill, fence and doors");
     }
@@ -1360,6 +1499,13 @@ template <class Forms>
             return run_compares<Forms>(blocks, bounds);
         case MemoryPhase::places:
             return run_places<Forms>(blocks);
+        case MemoryPhase::searches:
+            // The C symbols of the base hold no search.
+            if constexpr (requires { &Forms::find_byte; }) {
+                return run_searches<Forms>(blocks);
+            } else {
+                ::foundation::core::fatal("the C symbols have no search");
+            }
         case MemoryPhase::fence:
             return run_fences<Forms>();
         case MemoryPhase::doors:
@@ -1420,10 +1566,11 @@ void check_drawn_call(DrawnCall const& call) noexcept {
                                    });
             break;
         case MemoryPhase::places:
+        case MemoryPhase::searches:
         case MemoryPhase::fence:
         case MemoryPhase::doors:
         default:
-            ::foundation::core::fatal("the memory harness draws no call of the phase places, fence or doors");
+            ::foundation::core::fatal("the memory harness draws no call of the phase places, searches, fence or doors");
     }
 }
 

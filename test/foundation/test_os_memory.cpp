@@ -52,11 +52,11 @@ struct NamedValue final {
     Value value{};
 };
 
-constexpr ::foundation::core::FixedArray<NamedValue<MemoryPhase>, 7> kPhases{
+constexpr ::foundation::core::FixedArray<NamedValue<MemoryPhase>, 8> kPhases{
     NamedValue<MemoryPhase>{"copy", MemoryPhase::copy},     NamedValue<MemoryPhase>{"move", MemoryPhase::move},
     NamedValue<MemoryPhase>{"fill", MemoryPhase::fill},     NamedValue<MemoryPhase>{"compare", MemoryPhase::compare},
-    NamedValue<MemoryPhase>{"places", MemoryPhase::places}, NamedValue<MemoryPhase>{"fence", MemoryPhase::fence},
-    NamedValue<MemoryPhase>{"doors", MemoryPhase::doors}};
+    NamedValue<MemoryPhase>{"places", MemoryPhase::places}, NamedValue<MemoryPhase>{"searches", MemoryPhase::searches},
+    NamedValue<MemoryPhase>{"fence", MemoryPhase::fence},   NamedValue<MemoryPhase>{"doors", MemoryPhase::doors}};
 constexpr ::foundation::core::FixedArray<NamedValue<FormsUnderTest>, 4> kForms{
     NamedValue<FormsUnderTest>{"level", FormsUnderTest::level},
     NamedValue<FormsUnderTest>{"apart", FormsUnderTest::apart},

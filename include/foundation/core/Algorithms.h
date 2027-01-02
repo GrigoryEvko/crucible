@@ -220,10 +220,106 @@ template <class T, std::size_t Extent>
         []() noexcept { return Option<std::size_t>{none}; });
 }
 
-// The position of the first character equal to character, or no value.
-// Complexity: O(n).
+// The search of a long text takes wide steps from x86-64-v3 on.  At a lower level and on
+// aarch64, find keeps its loop for each text: at x86-64 a wide form is slower than the
+// loop for a match at the first places, and aarch64 has no measurement.
+#if defined(__AVX2__)
+
+namespace detail {
+
+inline namespace CRUCIBLE_SIMD_TARGET {
+
+// The most characters of a text whose search stays in line with no wide step.  Most texts of the
+// base are shorter, and a call takes as long as about six places of the loop.
+inline constexpr std::size_t kInlineSearchText = 32;
+
+// The search of a character in more than kInlineSearchText characters.  The first step tests 16
+// places in line, and the call goes on behind them.
+[[nodiscard, gnu::always_inline]] inline Option<std::size_t> find_in_long_text_(char const* first, std::size_t size,
+                                                                                char character) noexcept {
+    constexpr std::size_t step = ::foundation::os::detail::kFirstStepPlaces;
+    unsigned char const* const bytes = ::foundation::os::detail::bytes_of_text_(first);
+    unsigned char const wanted = static_cast<unsigned char>(character);
+    std::uint32_t const mask = ::foundation::os::detail::first_step_mask_(bytes, wanted);
+    if (mask != 0) return Option<std::size_t>::some(::foundation::os::detail::first_place_of_(mask));
+    std::size_t const rest = size - step;
+    std::size_t const position = ::foundation::os::detail::find_byte_out_(bytes + step, rest, wanted);
+    return position == rest ? Option<std::size_t>{none} : Option<std::size_t>::some(step + position);
+}
+
+// True when the needle stands at place.  A short needle takes one character at a time.
+[[nodiscard, gnu::always_inline]] inline bool holds_needle_at_(unsigned char const* place, unsigned char const* needle,
+                                                               std::size_t needle_size) noexcept {
+    if (needle_size >= ::foundation::os::detail::kNeedleWordBytes) {
+        return ::foundation::os::detail::has_needle_words_(place, needle, needle_size);
+    }
+    std::size_t matched = 0;
+#pragma GCC novector
+    while (matched < needle_size && place[matched] == needle[matched]) {
+        ++matched;
+    }
+    return matched == needle_size;
+}
+
+// The search of a needle of kNeedleWordBytes characters or more in a text that stays in line.
+[[nodiscard, gnu::always_inline]] inline Option<std::size_t>
+find_long_needle_(char const* first, std::size_t size, char const* needle, std::size_t needle_size) noexcept {
+    unsigned char const* const bytes = ::foundation::os::detail::bytes_of_text_(first);
+    unsigned char const* const wanted = ::foundation::os::detail::bytes_of_text_(needle);
+    for (std::size_t start = 0; start <= size - needle_size; ++start) {
+        if (::foundation::os::detail::has_needle_words_(bytes + start, wanted, needle_size)) {
+            return Option<std::size_t>::some(start);
+        }
+    }
+    return none;
+}
+
+// The search of a needle of at most size characters in a text of more than kInlineSearchText
+// characters.  The first step tests 16 places in line for the two ends of the needle, and the
+// loop compares the needle at the first place that has both.  The call goes on behind that
+// place.  A text with fewer places takes the call at once.
+[[nodiscard, gnu::always_inline]] inline Option<std::size_t>
+find_in_long_text_(char const* first, std::size_t size, char const* needle, std::size_t needle_size) noexcept {
+    constexpr std::size_t step = ::foundation::os::detail::kFirstStepPlaces;
+    unsigned char const* const bytes = ::foundation::os::detail::bytes_of_text_(first);
+    unsigned char const* const wanted = ::foundation::os::detail::bytes_of_text_(needle);
+    if (needle_size == 0) return Option<std::size_t>::some(std::size_t{0});
+    std::size_t start = 0;
+    if (size - needle_size >= step) {
+        std::size_t const last = needle_size - 1;
+        std::uint32_t const mask = ::foundation::os::detail::first_step_mask_(bytes, wanted[0])
+                                 & ::foundation::os::detail::first_step_mask_(bytes + last, wanted[last]);
+        start = step;
+        if (mask != 0) {
+            std::size_t const place = ::foundation::os::detail::first_place_of_(mask);
+            if (holds_needle_at_(bytes + place, wanted, needle_size)) return Option<std::size_t>::some(place);
+            start = place + 1;
+        }
+    }
+    std::size_t const rest = size - start;
+    std::size_t const position = ::foundation::os::detail::find_bytes_out_(bytes + start, rest, wanted, needle_size);
+    return position == rest ? Option<std::size_t>{none} : Option<std::size_t>::some(start + position);
+}
+
+}  // namespace CRUCIBLE_SIMD_TARGET
+
+}  // namespace detail
+
+#endif
+
+// The position of the first character equal to character, or no value.  From x86-64-v3 on,
+// GCC would make several wide loops of this one in each caller.  No short text pays
+// them back, and a long text takes the wide step above.  Complexity: O(n).
 [[nodiscard]] constexpr Option<std::size_t> find(TextView text, char character) noexcept {
     char const* const first = detail::text_first_(text);
+#if defined(__AVX2__)
+    if !consteval {
+        if (text.size() > detail::kInlineSearchText) {
+            return detail::find_in_long_text_(first, text.size(), character);
+        }
+    }
+#pragma GCC novector
+#endif
     for (std::size_t index = 0; index < text.size(); ++index) {
         if (first[index] == character) return Option<std::size_t>::some(index);
     }
@@ -232,15 +328,29 @@ template <class T, std::size_t Extent>
 
 // The position of the first run of the characters of needle in text, or no
 // value.  An empty needle is at position 0.  Complexity: O(n * m) for a
-// text of n characters and a needle of m characters.
+// text of n characters and a needle of m characters.  A long text takes O(n) from
+// x86-64-v3 on when the two ends of the needle are rare in it.
 [[nodiscard]] constexpr Option<std::size_t> find(TextView text, TextView needle) noexcept {
     std::size_t const size = text.size();
     std::size_t const needle_size = needle.size();
     if (needle_size > size) return none;
     char const* const first = detail::text_first_(text);
     char const* const needle_first = detail::text_first_(needle);
+#if defined(__AVX2__)
+    if !consteval {
+        if (size > detail::kInlineSearchText) {
+            return detail::find_in_long_text_(first, size, needle_first, needle_size);
+        }
+        if (needle_size >= ::foundation::os::detail::kNeedleWordBytes) {
+            return detail::find_long_needle_(first, size, needle_first, needle_size);
+        }
+    }
+#endif
     for (std::size_t start = 0; start <= size - needle_size; ++start) {
         std::size_t matched = 0;
+#if defined(__AVX2__)
+#pragma GCC novector
+#endif
         while (matched < needle_size && first[start + matched] == needle_first[matched]) {
             ++matched;
         }

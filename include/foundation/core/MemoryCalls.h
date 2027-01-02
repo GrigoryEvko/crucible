@@ -73,6 +73,19 @@ namespace foundation::os::detail {
 // takes it.
 [[nodiscard, gnu::visibility("hidden")]] RunEquality
 equate_bytes_out_(unsigned char const* left, unsigned char const* right, std::size_t size) noexcept;
+// The position of the first byte equal to byte, or size when the range holds none.
+[[nodiscard, gnu::visibility("hidden")]] std::size_t find_byte_out_(unsigned char const* text, std::size_t size,
+                                                                    unsigned char byte) noexcept;
+// The position of the first run equal to a needle of one byte to size bytes, or size when
+// the range holds none.
+[[nodiscard, gnu::visibility("hidden")]] std::size_t find_bytes_out_(unsigned char const* text, std::size_t size,
+                                                                     unsigned char const* needle,
+                                                                     std::size_t needle_size) noexcept;
+
+// The characters of a text as the bytes that the two searches read.
+[[nodiscard, gnu::always_inline]] inline unsigned char const* bytes_of_text_(char const* first) noexcept {
+    return static_cast<unsigned char const*>(static_cast<void const*>(first));
+}
 
 // True when GCC knows count at the place of the call, also when it learns the count
 // only after it put the function of the caller in line.  A door asks this for a count
@@ -143,5 +156,47 @@ template <std::size_t KnownBytes, std::size_t Bytes>
         return equal_by_call_(left, right, Bytes);
     }
 }
+
+#if defined(__AVX2__)
+
+// The places of the first step of a search, which stands in line in the caller
+// (foundation/core/Algorithms.h).  Only the levels from x86-64-v3 on have one.
+inline constexpr std::size_t kFirstStepPlaces = 16;
+
+// The places of the first step whose byte is equal to byte: bit i for place i.
+[[nodiscard, gnu::always_inline]] inline std::uint32_t first_step_mask_(unsigned char const* text,
+                                                                        unsigned char byte) noexcept {
+    typedef char Bytes __attribute__((vector_size(kFirstStepPlaces)));
+    typedef char Unaligned __attribute__((vector_size(kFirstStepPlaces), aligned(1), may_alias));
+    Bytes const held = *static_cast<Unaligned const*>(static_cast<void const*>(text));
+    Bytes const wanted = Bytes{} + static_cast<char>(byte);
+    return __builtin_bit_cast(std::uint32_t, __builtin_ia32_pmovmskb128(__builtin_bit_cast(Bytes, held == wanted)));
+}
+
+// The least size of a needle that has_needle_words_ compares.
+inline constexpr std::size_t kNeedleWordBytes = 8;
+
+// True when the needle of at least kNeedleWordBytes bytes stands at place.  The two words at its
+// ends hold each byte of a needle of up to 16 bytes, so such a compare has no loop.  A longer
+// needle takes one call for the bytes between them.
+[[nodiscard, gnu::always_inline]] inline bool has_needle_words_(unsigned char const* place, unsigned char const* needle,
+                                                                std::size_t needle_size) noexcept {
+    typedef std::uint64_t Word __attribute__((aligned(1), may_alias));
+    auto const word_at = [](unsigned char const* at) noexcept {
+        return *static_cast<Word const*>(static_cast<void const*>(at));
+    };
+    if (word_at(place) != word_at(needle)) return false;
+    std::size_t const last = needle_size - kNeedleWordBytes;
+    if (word_at(place + last) != word_at(needle + last)) return false;
+    if (needle_size <= 2 * kNeedleWordBytes) return true;
+    return equal_by_call_(place + kNeedleWordBytes, needle + kNeedleWordBytes, needle_size - 2 * kNeedleWordBytes);
+}
+
+// The first place of a mask that is not 0.
+[[nodiscard, gnu::always_inline]] inline std::size_t first_place_of_(std::uint32_t mask) noexcept {
+    return std::size_t{__builtin_bit_cast(unsigned, __builtin_ctz(mask))};
+}
+
+#endif
 
 }  // namespace foundation::os::detail

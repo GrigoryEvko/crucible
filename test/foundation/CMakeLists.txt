@@ -7850,13 +7850,13 @@ else()
 endif()
 foreach(_level IN LISTS _memory_levels)
   crucible_memory_phases(test_os_memory_${_level} level test_os_memory_${_level}
-                         copy move fill compare places fence doors)
+                         copy move fill compare places searches fence doors)
   crucible_memory_phases(test_os_memory_${_level} apart test_os_memory_${_level}_apart copy fill fence doors)
 endforeach()
 crucible_memory_program(test_os_memory_symbols)
 crucible_memory_phases(test_os_memory_symbols symbols test_os_memory_symbols
                        copy move fill compare places fence doors)
-crucible_memory_phases(test_os_memory_symbols entries test_os_memory_entries copy move fill compare places fence)
+crucible_memory_phases(test_os_memory_symbols entries test_os_memory_entries copy move fill compare places searches fence)
 
 # The refusals of the typed entries (foundation/core/MemoryRuns.h): an element
 # that an entry does not take, a relation that its stores do not hold for, and

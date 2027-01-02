@@ -307,6 +307,20 @@ move_bytes_out_(unsigned char* to, unsigned char const* from, std::size_t size) 
     return __builtin_bit_cast(RunEquality, unequal_bytes_(left, right, size));
 }
 
+[[gnu::aligned(kCompareAlignment)]] std::size_t find_byte_out_(unsigned char const* text, std::size_t size,
+                                                               unsigned char byte) noexcept {
+    check_read_range_(text, size);
+    return find_byte_(text, size, byte);
+}
+
+[[gnu::aligned(kCompareAlignment)]] std::size_t find_bytes_out_(unsigned char const* text, std::size_t size,
+                                                                unsigned char const* needle,
+                                                                std::size_t needle_size) noexcept {
+    check_read_range_(text, size);
+    check_read_range_(needle, needle_size);
+    return find_bytes_(text, size, needle, needle_size);
+}
+
 }  // namespace foundation::os::detail
 
 extern "C" {

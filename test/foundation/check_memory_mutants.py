@@ -130,7 +130,7 @@ FENCES = "test/shape/store_fences.cpp"
 FENCE_CHECK = "store-fence"
 # The groups of the rows, the checks of the rows of the group reads, and the check of the group doors (the group).
 READS, WRITES, DOORS = "reads", "writes", "doors"
-READ_CHECKS = ("compare", "places")
+READ_CHECKS = ("compare", "places", "searches")
 DOOR_CHECK = "doors apart"
 WORKERS = 8
 # The start of each report of the harness, and the phase that puts ranges beside a page with no access (the refusal).
@@ -266,6 +266,42 @@ MUTANTS = (
         "x86-64-v3",
         "    if (rest > 2 * width) [[likely]] {\n",
         "    if (rest > 3 * width) [[likely]] {\n",
+    ),
+    Mutant(
+        "the search of a byte drops a last unit that shares bytes with the one before it",
+        "searches",
+        "x86-64-v3",
+        "    return mask == 0 ? size : last + first_place_<Width>(mask);\n",
+        "    return mask == 0 || size % Width != 0 ? size : last + first_place_<Width>(mask);\n",
+    ),
+    Mutant(
+        "a turn of the search of a byte skips its fourth unit",
+        "searches",
+        "x86-64-v3",
+        "search_difference_(at + 3 * width, bytes));",
+        "search_difference_(at + 2 * width, bytes));",
+    ),
+    Mutant(
+        "a word of a search marks the byte after the wanted one",
+        "searches",
+        "x86-64",
+        "return ~(((word & low_bits) + low_bits) | word | low_bits);",
+        "return (word - 0x0101010101010101U) & ~word & ~low_bits;",
+    ),
+    Mutant(
+        "the search of a needle does not compare the bytes between its two ends",
+        "searches",
+        "x86-64-v3",
+        "if (is_needle_at_(text + start, needle, needle_size)) return start;",
+        "return start;",
+    ),
+    Mutant(
+        "the search of a needle tests starts past the last one",
+        "searches",
+        "x86-64-v3",
+        "at = at + 2 * Width < starts ? at + Width : starts - Width",
+        "at = at + Width",
+        keeps_sanitizer=True,
     ),
     Mutant(
         "the stream loop drops the first store of its block",

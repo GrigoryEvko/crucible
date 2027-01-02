@@ -832,6 +832,9 @@ target_link_libraries(bench_memory_ours PRIVATE foundation)
 crucible_bench(bench_memory)
 target_link_libraries(bench_memory PRIVATE bench_memory_glibc bench_memory_ours)
 add_test(NAME bench_memory_check COMMAND bench_memory check)
+# The search of a character and of a text (foundation/core/Algorithms.h) beside memchr and memmem of glibc.
+crucible_bench(bench_text_search)
+target_link_libraries(bench_text_search PRIVATE bench_memory_glibc)
 set_tests_properties(bench_memory_check PROPERTIES
   TIMEOUT 120
   ENVIRONMENT "CRUCIBLE_BENCH_JSON=0"

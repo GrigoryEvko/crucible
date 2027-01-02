@@ -226,6 +226,44 @@ void test_is_window_of() {
     CRUCIBLE_TEST_ASSERT(kTest, is_window_of(WindowPartText{TextView{}}, WindowWholeText{TextView{}}));
 }
 
+// The search of a needle and of a character at each place of each text of at most 100
+// characters.  A text of more than 32 characters takes other steps from x86-64-v3 on.  Each
+// place before the match holds the two ends of the needle with a wrong character between
+// them, and the characters behind the text go on with the needle.  So a search that stops
+// early or that reads too far gives a wrong place.
+void test_find_at_each_place() {
+    constexpr std::size_t most = 100;
+    constexpr TextView needles{"#=abcdefghijklmnopqrstuvwxyz"};
+    for (std::size_t const needle_size : FixedArray<std::size_t, 10>{1, 2, 3, 4, 7, 8, 12, 16, 17, 28}) {
+        TextView const needle = needles.prefix_up_to(needle_size);
+        for (std::size_t size = needle_size; size <= most; ++size) {
+            // The place past the last one is a text with no needle.
+            for (std::size_t place = 0; place <= size - needle_size + 1; ++place) {
+                bool const has_needle = place <= size - needle_size;
+                ::foundation::core::FixedText<2 * most> held;
+                while (needle_size > 2 && held.size() + needle_size <= place) {
+                    // The wrong character moves through the inner characters of the needle.
+                    std::size_t const wrong = 1 + (place + held.size()) % (needle_size - 2);
+                    static_cast<void>(held.append(needle.prefix_up_to(wrong)));
+                    static_cast<void>(held.append('.'));
+                    static_cast<void>(held.append(needle.suffix_after(wrong + 1)));
+                }
+                while (held.size() < place || held.size() < size)
+                    static_cast<void>(held.size() == place && has_needle ? held.append(needle) : held.append('.'));
+                static_cast<void>(held.append(needle));
+                TextView const text = held.view().prefix_up_to(size);
+                auto const found = ::foundation::core::find(text, needle);
+                CRUCIBLE_TEST_ASSERT(kTest, found.is_some() == has_needle);
+                for (std::size_t const position : found)
+                    CRUCIBLE_TEST_ASSERT(kTest, position == place);
+                if (needle_size != 1) continue;
+                CRUCIBLE_TEST_ASSERT(kTest, ::foundation::core::find(text, '#') == found);
+            }
+            CRUCIBLE_TEST_ASSERT(kTest, ::foundation::core::find(needles, TextView{}).expect("at the start") == 0);
+        }
+    }
+}
+
 // The letters of the property.  The ORACLE region holds the same text as a
 // std::string_view.
 constexpr TextView letters{"abcabbacbbcabacccababcbbaacbcabcbacabbbcaacbabcabbcaaabcbcbacbbacaabccbabacbcaabbcab"
@@ -352,6 +390,7 @@ int crucible::test::run_properties(::fixy::TestRunnerCtx const& /*test*/, Proper
     test_find_lower_bound_by_key();
     test_bytes_of_a_record();
     test_text_search();
+    test_find_at_each_place();
     test_prefix_and_suffix_of_each_count();
     test_is_window_of();
     test_text_operations_agree_with_std(plan);
