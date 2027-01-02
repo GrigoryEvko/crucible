@@ -340,10 +340,11 @@ struct RunningPacking {
 };
 
 // The last region that came to the publish stage and that the stage did not publish, because a
-// reset made it stale or the store was full.  The build stage can still compare iterations with
-// it, so its memory stays here until a later region comes (crucible/RegionBase.h).  An iteration
-// that is equal to it goes on from the step that the region reached: the parts of its build, a
-// packing that is not finished, or its offsets.  The stage has a packing in hand or a dropped
+// reset made it stale, the store was full or the host refused a block of its packing.  The build
+// stage can still compare iterations with it, so its memory stays here until a later region comes
+// (crucible/RegionBase.h).  An iteration that is equal to it goes on from what is here: the parts
+// of its build, a packing that is not finished, or its offsets.  A refused packing gives the parts
+// back, so the packing of that region begins again.  The stage has a packing in hand or a dropped
 // region, and never both, so it has the memory of one region at most.
 using DroppedRegion = ::fixy::OneOf<BuiltRegion::Parts, PlanPacking, PlannedRegion>;
 
@@ -596,28 +597,44 @@ void wait_for_room(auto const& ctx, ::fixy::concurrent::ParkWord const& word, Ro
     return BgGraphCommit{.looked_marks = work.looked_marks, .commit_count = work.commit_count};
 }
 
-// The commit marker for the publish stage, in the block of the marker that the
-// build stage received.  The count and the reset point go on unchanged, and the
-// floors go to the publish stage by themselves (crucible/CopiedFloors.h).  The two
-// messages have one size and one alignment, so the Hole of the first one is the
-// storage of the second one.  So the build stage takes no block for a marker and
-// frees none, and the block goes back one time, from the publish stage to the heap
-// of the detect stage.
-[[nodiscard]] ::fixy::Box<BgGraphPublish> forward_marker(::fixy::Box<BgBuildWork>&& received) noexcept {
+// What a message to the publish stage carries beside its payload (BgGraphPublish).
+struct MessageFacts {
+    StreamPoint reset_point{};
+    IterationDetector::ForwardOwner forward{};
+    uint32_t rows = 0;
+};
+
+// A message for the publish stage, in the block of the work that the build stage
+// received, which ends here with its ops.  The two messages have one size and one
+// alignment, so the Hole of the first one is the storage of the second one.  So the
+// build stage takes no block for the message and frees none, no host can refuse it,
+// and the block goes back one time, from the publish stage to the heap of the detect
+// stage.
+template <class Payload>
+[[nodiscard]] ::fixy::Box<BgGraphPublish> make_in_block_of(::fixy::Box<BgBuildWork>&& received, Payload payload,
+                                                           MessageFacts const& facts) noexcept {
     static_assert(sizeof(BgBuildWork) == sizeof(BgGraphPublish) && alignof(BgBuildWork) == alignof(BgGraphPublish),
-                  "a commit marker goes on in the block of the work that carried it, so the messages of the two "
+                  "a message goes on in the block of the work that it comes from, so the messages of the two "
                   "channels have one size and one alignment");
+    // The parts of the message build it in its place, so no message moves.
+    return ::fixy::mint_box<BgGraphPublish>(::fixy::mint_hole(std::move(received)), std::move(payload),
+                                            facts.reset_point, facts.forward, facts.rows);
+}
+
+// The commit marker of a work for the publish stage, in the block of that work.  The
+// count and the reset point go on unchanged, and the floors go to the publish stage by
+// themselves (crucible/CopiedFloors.h).
+[[nodiscard]] ::fixy::Box<BgGraphPublish> forward_marker(::fixy::Box<BgBuildWork>&& received) noexcept {
     BgGraphCommit const commit = commit_of(*received);
-    StreamPoint const reset_point = received->reset_point;
-    return ::fixy::mint_box<BgGraphPublish>(::fixy::mint_hole(std::move(received)),
-                                            BgGraphPublish{.payload = commit, .reset_point = reset_point});
+    MessageFacts const facts{.reset_point = received->reset_point};
+    return make_in_block_of(std::move(received), commit, facts);
 }
 
 // The commit marker of the batches in front of a work, in a block of its own, because
-// the build stage still reads the work.
-[[nodiscard]] ::fixy::Box<BgGraphPublish> marker_in_front(::foundation::effects::Alloc alloc, BgGraphCommit commit,
-                                                          StreamPoint reset_point) noexcept {
-    return ::fixy::mint_box_built<BgGraphPublish>(alloc, [commit, reset_point]() noexcept {
+// the build stage still reads the work, or the error of the heap.
+[[nodiscard]] ::fixy::Result<::fixy::Box<BgGraphPublish>, ::fixy::AllocError>
+try_marker_in_front(::foundation::effects::Alloc alloc, BgGraphCommit commit, StreamPoint reset_point) noexcept {
+    return ::fixy::try_mint_box_built<BgGraphPublish>(alloc, [commit, reset_point]() noexcept {
         return BgGraphPublish{.payload = commit, .reset_point = reset_point};
     });
 }
@@ -1725,20 +1742,6 @@ void BackgroundThread::Pipeline::BuildTraceFn(Input&& in, Output&& out, Pipeline
             return StageStep::Next;
         }
 
-        // The marker of the batches in front of the work goes on before the build, and
-        // also for a stale work.  Each region of those batches is in the channel before
-        // it.  A marker with no op counts nothing, so it does not go.  The look at the marks
-        // that it tells comes again in the marker behind the work.
-        ::foundation::effects::Alloc const alloc = ctx.cap().alloc;
-        if (hand.work->commit_count != 0) {
-            hand.made = ::fixy::some(detail::bg_pipeline::marker_in_front(
-                alloc, detail::bg_pipeline::commit_of(*hand.work), hand.work->reset_point));
-            detail::bg_pipeline::push_some(ctx, sink, hand.made.take(), can_spin);
-        }
-        // The publish stage can park, and the notify after this turn comes at the end of
-        // the build.  So the marker and the floors have a notify of their own.
-        publish_park.notify();
-
         // The floors behind this work (crucible/CopyNotice.h).  The stage tells them on each way
         // out of this turn, when it is through with the records.  A build tells each part of its
         // copy, so the log gets the room back while the copy and the build go on.
@@ -1755,6 +1758,36 @@ void BackgroundThread::Pipeline::BuildTraceFn(Input&& in, Output&& out, Pipeline
                 detect_park.notify();
             };
 
+        // The marker of the batches in front of the work goes on before the build, and
+        // also for a stale work.  Each region of those batches is in the channel before
+        // it.  A marker with no op counts nothing, so it does not go.  The look at the marks
+        // that it tells comes again in the marker behind the work.
+        //
+        // A flush waits for the count of each marker, so no marker gets lost.  When the heap
+        // refuses the block of this one, the marker takes the block of the work, and the work
+        // gives no region.
+        ::foundation::effects::Alloc const alloc = ctx.cap().alloc;
+        if (hand.work->commit_count != 0) {
+            hand.made = detail::bg_pipeline::try_marker_in_front(alloc, detail::bg_pipeline::commit_of(*hand.work),
+                                                                 hand.work->reset_point)
+                            .ok();
+            if (hand.made.is_none()) [[unlikely]] {
+                hand.made = ::fixy::some(detail::bg_pipeline::forward_marker(std::move(hand.work)));
+                copied.tell(stage);
+                give_rows_back(owner.rows_in_flight_);
+                owner.count_refused_(BuildRefusal::NoMemory);
+                detail::bg_pipeline::push_some(ctx, sink, hand.made.take(), can_spin);
+                return StageStep::Next;
+            }
+            detail::bg_pipeline::push_some(ctx, sink, hand.made.take(), can_spin);
+        }
+        // The publish stage can park, and the notify after this turn comes at the end of
+        // the build.  So the marker and the floors have a notify of their own.
+        publish_park.notify();
+
+        // The message of the work takes the block of the work, so its facts stand here.
+        detail::bg_pipeline::MessageFacts facts{.reset_point = hand.work->reset_point, .forward = hand.work->forward};
+
         // An iteration that is equal to the last region of this stage gets no build and no
         // memory (crucible/RegionBase.h).  Its message holds no region, so it waits for no
         // room.  The publish stage looks at the reset point of each message, so a compare of a
@@ -1762,11 +1795,8 @@ void BackgroundThread::Pipeline::BuildTraceFn(Input&& in, Output&& out, Pipeline
         const MetaLogConsumerView meta_log = owner.meta_log_->owner_view();
         if (equals_base_(build, meta_log, alloc, *hand.work)) {
             copied.tell(stage);
-            hand.made = ::fixy::some(
-                ::fixy::mint_box<BgGraphPublish>(alloc, BgGraphPublish{.payload = RepeatedRegion{},
-                                                                       .reset_point = hand.work->reset_point,
-                                                                       .forward = hand.work->forward}));
-            hand.work = ::fixy::with_mut(std::move(hand.work), [](BgBuildWork& cut) noexcept { cut.ops.clear(); });
+            hand.made =
+                ::fixy::some(detail::bg_pipeline::make_in_block_of(std::move(hand.work), RepeatedRegion{}, facts));
             give_rows_back(owner.rows_in_flight_);
             (void)owner.works_repeated_.bump();
             detail::bg_pipeline::push_some(ctx, sink, hand.made.take(), can_spin);
@@ -1777,16 +1807,16 @@ void BackgroundThread::Pipeline::BuildTraceFn(Input&& in, Output&& out, Pipeline
         // work (RegionRowLimit).  The wait comes before the look at the reset, so a work that
         // a reset makes stale in that time gives no region.
         const uint64_t work_records = hand.work->record_count();
-        const uint32_t region_rows = ::fixy::narrow<uint32_t>(RegionRowLimit::rows_of(work_rows, work_records))
-                                         .expect("a region has at most RegionRowLimit::kMostOfOne rows");
-        detail::bg_pipeline::wait_for_room(ctx, build_park, std::as_const(owner.region_rows_), stage, region_rows,
+        facts.rows = ::fixy::narrow<uint32_t>(RegionRowLimit::rows_of(work_rows, work_records))
+                         .expect("a region has at most RegionRowLimit::kMostOfOne rows");
+        detail::bg_pipeline::wait_for_room(ctx, build_park, std::as_const(owner.region_rows_), stage, facts.rows,
                                            can_spin);
 
         // A work cut before the requested reset holds ops recorded before
         // it, so its region would be stale, and the build stage skips it.
         // The publish stage checks the region again, because a request can
         // come while the build stage is mid-graph.
-        if (hand.work->reset_point != owner.requested_reset()) {
+        if (facts.reset_point != owner.requested_reset()) {
             copied.tell(stage);
             hand.work = ::fixy::with_mut(std::move(hand.work), [](BgBuildWork& cut) noexcept { cut.ops.clear(); });
             give_rows_back(owner.rows_in_flight_);
@@ -1797,9 +1827,12 @@ void BackgroundThread::Pipeline::BuildTraceFn(Input&& in, Output&& out, Pipeline
         const bool is_large = work_records + work_rows >= detail::bg_pipeline::kLargeBuildSize;
         if (is_large) owner.has_large_build_.store_release(true);
 
-        // The columns and the tails of the ops, for which each chunk of the work ends.
+        // The columns and the tails of the ops, for which each chunk of the work ends.  The
+        // chunks end also when the heap refuses a column.
         auto [gathered, gathered_work] = ::fixy::with_mut(std::move(hand.work), [alloc](BgBuildWork& cut) noexcept {
-            return detail::bg_pipeline::GatheredHand{.columns = cut.ops.gather(alloc)};
+            return cut.ops.try_gather(alloc).map([](GatheredOps columns) noexcept {
+                return detail::bg_pipeline::GatheredHand{.columns = std::move(columns)};
+            });
         });
         hand.work = std::move(gathered_work);
         give_rows_back(owner.rows_in_flight_);
@@ -1807,14 +1840,11 @@ void BackgroundThread::Pipeline::BuildTraceFn(Input&& in, Output&& out, Pipeline
         // One epoch of the build scratch covers this work item, with the slot
         // of the graph as its plan (TraceGraphPlan).  The graph
         // and its CSR arrays die at its end, so only the region leaves the
-        // epoch, in the publish message.  The region owns its buffers and
-        // does not point into the scratch.  A work that the build refuses
-        // (BuildRefusal) builds no region.  The local holds the Box of the
-        // message, not the region, so the region and the Option of its arena
-        // lie only in the heap object of the Box.
+        // epoch.  The region owns its buffers and does not point into the scratch.
+        // A work that the build refuses (BuildRefusal) builds no region.
         //
         // The body captures the state of the build, the view of the metadata
-        // log, the columns and the work, and not the owner, so it reaches no
+        // log, the columns and the numerics, and not the owner, so it reaches no
         // arena of the owner.  The build reads the log through the view that the
         // consumer side of the log gives (owner_view of
         // fixy/concurrent/SpscEnds.h).
@@ -1823,29 +1853,27 @@ void BackgroundThread::Pipeline::BuildTraceFn(Input&& in, Output&& out, Pipeline
         // hold that run.  The record path published each such record before
         // its op, and the publish stage releases a record only after the
         // copy of its work, which the build tells with the notice.
-        bool is_refused = false;
-        BuildRefusal refused = BuildRefusal::MetaLogOverflow;
         TraceBuildState& build_state = build.trace;
-        build.scratch.arena.with_epoch<TraceGraphPlan>(
-            [&build_state, meta_log, alloc, block = ctx.cap().block, &columns = std::as_const(gathered.columns),
-             &work = std::as_const(hand.work), &publish = hand.made, &is_refused, &refused, region_rows,
-             copied](TraceScratch::Epoch& epoch, TraceGraphSlot graph_slot) noexcept {
-                BackgroundThread::build_trace_(build_state, meta_log, alloc, block, epoch, std::move(graph_slot),
-                                               columns.ops.view(), columns.tails.view().column(::fixy::index<0>()),
-                                               work->numerics, copied)
-                    .match(
-                        [&](BuiltTrace trace) noexcept {
-                            publish = ::fixy::some(::fixy::mint_box<BgGraphPublish>(
-                                alloc, BgGraphPublish{.payload = std::move(trace.region),
-                                                      .reset_point = work->reset_point,
-                                                      .forward = work->forward,
-                                                      .rows = region_rows}));
-                        },
-                        [&is_refused, &refused](BuildRefusal refusal) noexcept {
-                            is_refused = true;
-                            refused = refusal;
-                        });
-            });
+        FoldableNumericsHash const numerics = hand.work->numerics;
+        ::fixy::Option<BuiltRegion::Parts> built{};
+        const ::fixy::Option<BuildRefusal> refusal = std::move(gathered).match(
+            [&](detail::bg_pipeline::GatheredHand held) noexcept {
+                return build.scratch.arena.with_epoch<TraceGraphPlan>(
+                    [&build_state, meta_log, alloc, block = ctx.cap().block, &columns = std::as_const(held.columns),
+                     numerics, &built, copied](TraceScratch::Epoch& epoch, TraceGraphSlot graph_slot) noexcept {
+                        return BackgroundThread::build_trace_(build_state, meta_log, alloc, block, epoch,
+                                                              std::move(graph_slot), columns.ops.view(),
+                                                              columns.tails.view().column(::fixy::index<0>()), numerics,
+                                                              copied)
+                            .match(
+                                [&built](BuiltTrace trace) noexcept -> ::fixy::Option<BuildRefusal> {
+                                    built = ::fixy::some(std::move(trace.region));
+                                    return ::fixy::none;
+                                },
+                                [](BuildRefusal refused) noexcept { return ::fixy::some(refused); });
+                    });
+            },
+            [](::fixy::AllocError /*refused*/) noexcept { return ::fixy::some(BuildRefusal::NoMemory); });
 
         if (is_large) owner.has_large_build_.store_release(false);
 
@@ -1853,18 +1881,22 @@ void BackgroundThread::Pipeline::BuildTraceFn(Input&& in, Output&& out, Pipeline
         // the counter of its kind of refusal (works_refused).  A refused work
         // sends no region.  A refusal can come before the copy, so the stage tells the floors
         // here.
-        if (is_refused) {
+        for (BuildRefusal const refused : refusal) {
             copied.tell(stage);
             owner.count_refused_(refused);
-        } else {
-            (void)owner.works_built_.bump();
-            owner.region_rows_.take(stage, region_rows);
-            // The message tells the publish stage that this stage left the base before, so the
-            // stage takes its new base before the push.
-            build.base = hand.made.match(
-                [](::fixy::Box<BgGraphPublish> const& message) noexcept { return base_of_message_(*message); },
-                [] noexcept { return RegionBase{}; });
+            return StageStep::Next;
         }
+        // The region goes into the block of the work, so a region that is built needs no
+        // further memory to go on.
+        hand.made = ::fixy::some(detail::bg_pipeline::make_in_block_of(
+            std::move(hand.work), std::move(built).expect("a build with no refusal gives a region"), facts));
+        (void)owner.works_built_.bump();
+        owner.region_rows_.take(stage, facts.rows);
+        // The message tells the publish stage that this stage left the base before, so the
+        // stage takes its new base before the push.
+        build.base = hand.made.match(
+            [](::fixy::Box<BgGraphPublish> const& message) noexcept { return base_of_message_(*message); },
+            [] noexcept { return RegionBase{}; });
         detail::bg_pipeline::push_some(ctx, sink, hand.made.take(), can_spin);
         return StageStep::Next;
     };
@@ -1919,9 +1951,11 @@ void BackgroundThread::Pipeline::MakeRegionFn(Input&& in, BgSinkProducerHandle&&
                    [&owner]() noexcept { owner.base_region_ = owner.last_published_; });
         return StageStep::Next;
     };
-    // Keeps a packing that is not finished, or publishes the region.
-    const auto keep_or_publish = [&running, &publish_or_drop](RegionPacker::Step packed, StreamPoint reset_point,
-                                                              IterationDetector::ForwardOwner forward) noexcept {
+    // Keeps a packing that is not finished, or publishes the region.  A packing that got no memory
+    // leaves the parts of its region, and the next iteration that is equal to it packs them again.
+    const auto keep_or_publish = [&owner, &running, &dropped,
+                                  &publish_or_drop](RegionPacker::Step packed, StreamPoint reset_point,
+                                                    IterationDetector::ForwardOwner forward) noexcept {
         return std::move(packed).match(
             [&running, reset_point, forward](PlanPacking packing) noexcept {
                 running.fill(
@@ -1930,6 +1964,12 @@ void BackgroundThread::Pipeline::MakeRegionFn(Input&& in, BgSinkProducerHandle&&
             },
             [&publish_or_drop, reset_point, forward](PlannedRegion planned) noexcept {
                 return publish_or_drop(std::move(planned), reset_point, forward);
+            },
+            [&owner, &dropped](BuiltRegion::Parts parts) noexcept {
+                (void)owner.packings_refused_.bump();
+                owner.tell_refused_memory_();
+                dropped.fill(std::move(parts));
+                return StageStep::Next;
             });
     };
     // Takes one step of the packing in hand, and it is true while the packing goes on.  A
@@ -2014,7 +2054,7 @@ void BackgroundThread::Pipeline::MakeRegionFn(Input&& in, BgSinkProducerHandle&&
     };
 
     // Publishes the last region again for an iteration that is equal to it.  A region that the
-    // stage did not publish goes on from the step that it reached.
+    // stage did not publish goes on from what the stage kept of it (DroppedRegion).
     const auto publish_repeated = [&owner, &ctx, &running, &dropped, &pack_parts, &publish_or_drop](
                                       StreamPoint reset_point, IterationDetector::ForwardOwner forward) noexcept {
         if (reset_point != owner.requested_reset()) return StageStep::Next;
@@ -2184,6 +2224,13 @@ void BackgroundThread::Pipeline::MakeRegionFn(Input&& in, BgSinkProducerHandle&&
     const bool is_taken = out.try_push(BgPipelineDone{});
     CRUCIBLE_FATAL_INVARIANT(is_taken);
     std::move(in).close(ctx);
+}
+
+CRUCIBLE_COLD void BackgroundThread::tell_refused_memory_() noexcept {
+    if (has_told_refused_memory_.exchange_acq_rel(true)) return;
+    ::fixy::report(::fixy::Sink::Err,
+                   "[crucible] the host refused memory to the background pipeline, so an iteration gives no region.  A "
+                   "later iteration can give it\n");
 }
 
 // Only a Stopped handle calls this, and no pipeline runs while it lives, so

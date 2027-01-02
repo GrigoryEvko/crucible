@@ -80,11 +80,11 @@ inline constexpr uint32_t kMaxPoolUnits =
 
 using SlotIds = ::fixy::HeapArray<uint32_t>;
 
-// The ids of the slots that take bytes of the pool, from the lowest id.  An
-// external slot has its own allocation, and a slot of zero bytes shares no byte
-// at any offset, so these two take none.  Complexity: O(n).
-[[nodiscard]] SlotIds ids_of_pool_slots(::foundation::effects::Alloc alloc,
-                                        ::fixy::View<TensorSlot const> slots) noexcept;
+// The ids of the slots that take bytes of the pool, from the lowest id, or the error of
+// the heap.  An external slot has its own allocation, and a slot of zero bytes shares no
+// byte at any offset, so these two take none.  Complexity: O(n).
+[[nodiscard]] ::fixy::Result<SlotIds, ::fixy::AllocError>
+ids_of_pool_slots(::foundation::effects::Alloc alloc, ::fixy::View<TensorSlot const> slots) noexcept;
 
 // True when no id has an id before it that belongs behind it.  Complexity: O(n) compares at most, and
 // the walk ends at the first pair in the wrong order.
@@ -103,11 +103,13 @@ template <class KeyOrder>
 // Sorts the ids stably by the order of a key of the id (order_by_key of
 // foundation/core/Sort.h).  Ids that are in order already take one walk.  Slots that stand on each
 // other in the pool give such ids.  Complexity: O(n) for each digit of the key in which two
-// ids differ, and O(n log n) compares for few ids, with a second array of the same count.
+// ids differ, and O(n log n) compares for few ids, with a second array of the same count.  When
+// the heap refuses that array, the ids keep their order.
 template <class KeyOrder>
-void sort_ids(::foundation::effects::Alloc alloc, SlotIds& ids, KeyOrder const& order) noexcept {
-    if (are_ids_in_order(ids.view(), order)) return;
-    SlotIds room = ::fixy::mint_heap_array(alloc, ::fixy::HeapCount<uint32_t>::of(ids), uint32_t{0});
+[[nodiscard]] ::fixy::Result<::fixy::Unit, ::fixy::AllocError> sort_ids(::foundation::effects::Alloc alloc,
+                                                                        SlotIds& ids, KeyOrder const& order) noexcept {
+    if (are_ids_in_order(ids.view(), order)) return ::fixy::Unit{};
+    CRUCIBLE_TRY(room, ::fixy::try_mint_heap_array(alloc, ::fixy::ElementCount{ids.size()}, uint32_t{0}));
     bool is_sorted = false;
     ids = ::fixy::with_mut(std::move(ids), [&room, &is_sorted, &order](auto run) noexcept {
         room = ::fixy::with_mut(std::move(room), [&run, &is_sorted, &order](auto scratch) noexcept {
@@ -115,10 +117,12 @@ void sort_ids(::foundation::effects::Alloc alloc, SlotIds& ids, KeyOrder const& 
         });
     });
     CRUCIBLE_FATAL_INVARIANT(is_sorted);
+    return ::fixy::Unit{};
 }
 
 // Sorts the ids by the offsets of their slots.  Complexity: the complexity of
 // sort_ids.
-void sort_by_offset(::foundation::effects::Alloc alloc, SlotIds& ids, ::fixy::View<TensorSlot const> slots) noexcept;
+[[nodiscard]] ::fixy::Result<::fixy::Unit, ::fixy::AllocError>
+sort_by_offset(::foundation::effects::Alloc alloc, SlotIds& ids, ::fixy::View<TensorSlot const> slots) noexcept;
 
 }  // namespace crucible::plan_lives

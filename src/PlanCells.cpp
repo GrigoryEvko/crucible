@@ -69,12 +69,13 @@ constexpr std::size_t kMostOfOneCell = 256;
 
 }  // namespace
 
-RoundRows::RoundRows(::foundation::effects::Alloc alloc, PlanShape const& shape) noexcept
+RoundRows::RoundRows(::foundation::effects::Alloc alloc, PlanShape const& shape, ::fixy::TakeNote& note) noexcept
     : counts_{.places = CellPlaces{shape}},
-      cells_{::fixy::mint_heap_array(alloc, ::fixy::HeapCount<Cell>::of_width(counts_.places.count()), Cell{})} {}
+      cells_{::fixy::mint_heap_array(alloc, ::fixy::HeapCount<Cell>::of_width(counts_.places.count()), Cell{}, note)} {}
 
-void RoundRows::begin_round(::foundation::effects::Alloc alloc, ::fixy::View<TensorSlot const> slots,
-                            ::fixy::View<uint32_t const> ids) noexcept {
+::fixy::Result<::fixy::Unit, ::fixy::AllocError> RoundRows::begin_round(::foundation::effects::Alloc alloc,
+                                                                        ::fixy::View<TensorSlot const> slots,
+                                                                        ::fixy::View<uint32_t const> ids) noexcept {
     end_round();
     uint32_t cell_packs = 0;
     uint32_t near_slots = 0;
@@ -98,32 +99,36 @@ void RoundRows::begin_round(::foundation::effects::Alloc alloc, ::fixy::View<Ten
             }
         });
     const uint32_t slot_count = ::fixy::narrow<uint32_t>(ids.size()).expect("a round has less than 2^32 slots");
-    if (should_list(counts_, cells_.view(), cell_packs, slots, ids, near_slots)) {
-        begin_list(alloc, slot_count);
-        return;
-    }
+    if (should_list(counts_, cells_.view(), cell_packs, slots, ids, near_slots)) return begin_list(alloc, slot_count);
     counts_.slots = slot_count;
     counts_.far_left = ::fixy::strict_sub(slot_count, near_slots);
-    take_memory_(alloc, cell_packs, counts_.far_left == 0 ? 0 : plan_blocks::count_most_blocks(near_slots));
+    return take_memory_(alloc, cell_packs, counts_.far_left == 0 ? 0 : plan_blocks::count_most_blocks(near_slots));
 }
 
-void RoundRows::begin_list(::foundation::effects::Alloc alloc, uint32_t slot_count) noexcept {
+::fixy::Result<::fixy::Unit, ::fixy::AllocError> RoundRows::begin_list(::foundation::effects::Alloc alloc,
+                                                                       uint32_t slot_count) noexcept {
     end_round();
     counts_.is_one_list = true;
     counts_.slots = slot_count;
     counts_.far_left = slot_count;
-    take_memory_(alloc, 0, 0);
+    return take_memory_(alloc, 0, 0);
 }
 
-void RoundRows::take_memory_(::foundation::effects::Alloc alloc, uint32_t cell_packs, uint32_t near_capacity) noexcept {
+::fixy::Result<::fixy::Unit, ::fixy::AllocError>
+RoundRows::take_memory_(::foundation::effects::Alloc alloc, uint32_t cell_packs, uint32_t near_capacity) noexcept {
     // Each slot of the round can go to the list of the far slots.
     far_capacity_ = plan_blocks::count_most_blocks(counts_.slots);
-    const uint32_t pieces = plan_blocks::count_pieces(far_capacity_) + plan_blocks::count_pieces(near_capacity);
-    packs_ = ::fixy::mint_heap_array(alloc, ::fixy::HeapCount<RowPack>::of_width(cell_packs), RowPack{});
-    pieces_ = ::fixy::mint_heap_array_with<BlockPiece>(alloc, ::fixy::HeapCount<BlockPiece>::of_width(pieces),
-                                                       [](auto /*position*/) noexcept { return BlockPiece{}; });
-    heads_ = ::fixy::mint_heap_array(alloc, ::fixy::HeapCount<BlockHead>::of_width(far_capacity_ + near_capacity),
-                                     BlockHead{});
+    const uint32_t piece_count = plan_blocks::count_pieces(far_capacity_) + plan_blocks::count_pieces(near_capacity);
+    CRUCIBLE_TRY(packs, ::fixy::try_mint_heap_array(alloc, ::fixy::ElementCount{cell_packs}, RowPack{}));
+    CRUCIBLE_TRY(pieces,
+                 ::fixy::try_mint_heap_array_with<BlockPiece>(alloc, ::fixy::ElementCount{piece_count},
+                                                              [](auto /*position*/) noexcept { return BlockPiece{}; }));
+    CRUCIBLE_TRY(heads,
+                 ::fixy::try_mint_heap_array(alloc, ::fixy::ElementCount{far_capacity_ + near_capacity}, BlockHead{}));
+    packs_ = std::move(packs);
+    pieces_ = std::move(pieces);
+    heads_ = std::move(heads);
+    return ::fixy::Unit{};
 }
 
 void RoundRows::end_round() noexcept {

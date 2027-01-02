@@ -46,9 +46,10 @@ from pathlib import Path
 # The body of the thread of a stage.  Its symbol holds the name of each stage of its pipeline.
 THREAD = "run_threaded_stage_"
 # The hot functions of each source: the body of the thread of a stage, which holds the stage, the two stages that can
-# stand out of it as functions of their own, the work of the build stage in its other sources, and the probes of the
-# try forms.  A name with its scopes names one function or template.  A name with no scope names a member of a class
-# template, whose symbol holds the arguments of the class before the name, or a probe, whose name has no second use.
+# stand out of it as functions of their own, the work of the build stage and of the packing in the other sources, and
+# the probes of the try forms.  A name with its scopes names one function or template.  A name with no scope names a
+# member of a class template, whose symbol holds the arguments of the class before the name, or a probe, whose name has
+# no second use.
 HOT = {
     "src/BackgroundThread.cpp": (
         THREAD,
@@ -56,7 +57,11 @@ HOT = {
         "crucible::BackgroundThread::Pipeline::MakeRegionFn",
     ),
     "src/BackgroundThreadEqualIteration.cpp": ("crucible::BackgroundThread::equals_base_",),
-    "src/BackgroundThreadTraceBuild.cpp": ("crucible::BackgroundThread::build_trace_",),
+    "src/BackgroundThreadTraceBuild.cpp": (
+        "crucible::BackgroundThread::build_trace_",
+        "crucible::PendingOps::try_gather",
+    ),
+    "src/BackgroundThreadMemoryPlan.cpp": ("crucible::RegionPacker::step",),
     # The callers of the try forms of the base on their usual path.  A cold mark on a form moves its caller.
     "test/shape/try_form_callers.cpp": (
         "sum_behind_a_first_block",

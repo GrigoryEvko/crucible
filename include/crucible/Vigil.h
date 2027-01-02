@@ -3452,7 +3452,10 @@ template <::foundation::effects::IsCtx Ctx>
 //   - each thread of the background pipeline, with its frame and its stack
 // A refusal of one of these takes ends the process:
 //   - the small table of the turns of each buffer of the metadata log
-//   - the takes of the stage threads after their start, with the growth of the scratch
+//   - the takes of the drain stage and of the detect stage after their start
+// A refused take of the build stage or of the publish stage after the start costs the region
+// of one iteration at most, and a later iteration can give that region
+// (BackgroundThread::BuildRefusal::NoMemory, BackgroundThread::packings_refused).
 //
 // The box of the ring is the first take of the mint.  The first take of a process
 // starts the allocator of the base, which reserves its window (foundation/alloc/Root.h).

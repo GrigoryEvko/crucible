@@ -24,16 +24,32 @@ HostPurgeTurn::HostPurgeTurn(MakeRegionCtx const& ctx) noexcept
     // The metadata log reads the time of the turn, so the clock comes first, also with no purger.
     last_ = clock_.read(::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Nondet>(ctx)).ok();
     if (first_.is_none()) first_ = last_;
-    if (purger_.is_none()) purger_ = ::fixy::pages::mint_host_chunk_purger(ctx, ::fixy::pages::kHostChunkDecay);
-    if (purger_.is_none()) return ::fixy::pages::kHostChunkDecay;
     CRUCIBLE_LET_ELSE(reading, (::fixy::Option<::fixy::pages::MonotonicReading>{last_}),
                       ::fixy::pages::kHostChunkDecay);
+    if (purger_.is_none()) {
+        ::foundation::os::Nanoseconds const rest = rest_of_the_mint_(reading);
+        if (rest.raw() != 0) return rest;
+        asked_ = last_;
+        purger_ = ::fixy::pages::mint_host_chunk_purger(ctx, ::fixy::pages::kHostChunkDecay);
+    }
     return purger_.with_mut(
         [&ctx, &reading](auto purger) noexcept -> ::foundation::os::Nanoseconds {
             static_cast<void>(purger->purge(ctx, reading));
             return purger->time_to_next_step(reading);
         },
         []() noexcept -> ::foundation::os::Nanoseconds { return ::fixy::pages::kHostChunkDecay; });
+}
+
+::foundation::os::Nanoseconds
+HostPurgeTurn::rest_of_the_mint_(::fixy::pages::MonotonicReading const& now) const noexcept {
+    constexpr ::foundation::os::Nanoseconds kNoRest{uint64_t{0}};
+    for (::fixy::pages::MonotonicReading const& asked : asked_)
+        return now.elapsed_since(asked).match(
+            [](::foundation::os::Nanoseconds waited) noexcept {
+                return ::fixy::saturating_sub(::fixy::pages::kHostChunkDecay, waited);
+            },
+            [kNoRest]() noexcept { return kNoRest; });
+    return kNoRest;
 }
 
 ::fixy::Option<::fixy::futex::Deadline>

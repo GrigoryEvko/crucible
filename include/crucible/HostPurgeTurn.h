@@ -13,10 +13,14 @@
 //                                   at the same parks (crucible/LogRest.h)
 //
 // The publish stage of one pipeline of the process holds the purger.  The
-// stage of another pipeline mints it again at each turn, so it takes the
-// purger when the stage that held it ends.  The class is no template, and its
-// bodies are in a unit of their own (src/BackgroundThreadPurge.cpp), so the
-// pipeline unit src/BackgroundThread.cpp holds none of their code.
+// stage of another pipeline gets none from its mint, and a stage whose host
+// refuses the block of the purger gets none too.  Such a stage mints again one
+// decay time later, and not at each message, because a refused take can wait
+// for the turn of another take.  The stage that holds the purger returns the
+// memory of the whole process, so the other one loses nothing while it rests.
+// The class is no template, and its bodies are in a unit of their own
+// (src/BackgroundThreadPurge.cpp), so the pipeline unit
+// src/BackgroundThread.cpp holds none of their code.
 
 #include <crucible/BackgroundThread.h>
 
@@ -41,10 +45,11 @@ public:
 
     // One turn: one bounded step of the purge when it is due, and the time to
     // the next step.  The step runs on the purger in its slot, in the frame of the
-    // slot.  A stage with no purger, and a failed read of the clock, purge
-    // nothing and wait one decay time.  The time is zero while a generation is
-    // carried, and the stage then takes the next turn with no park.  Complexity:
-    // one read of the clock and one bounded step of the purge of the host.
+    // slot.  A turn with no purger purges nothing, and its time ends at the next
+    // mint.  A failed read of the clock purges nothing and waits one decay time.
+    // The time is zero while a generation is carried, and the stage then takes
+    // the next turn with no park.  Complexity: one read of the clock and one
+    // bounded step of the purge of the host, or one mint in a decay time.
     [[nodiscard]] ::foundation::os::Nanoseconds take(MakeRegionCtx const& ctx) noexcept;
 
     // The deadline of a park, wait after now, or none when a read of the clock
@@ -58,10 +63,16 @@ public:
     [[nodiscard]] ::fixy::Option<::foundation::os::Nanoseconds> time_of_turn() const noexcept;
 
 private:
+    // The time from now to the next mint of a stage with no purger, and zero
+    // when the mint is due.  O(1).
+    [[nodiscard]] ::foundation::os::Nanoseconds
+    rest_of_the_mint_(::fixy::pages::MonotonicReading const& now) const noexcept;
+
     ::fixy::Option<::fixy::Box<::fixy::pages::HostChunkPurger, ::fixy::UntilReplaced>> purger_{};
-    // The readings of the first turn and of the last one.
+    // The readings of the first turn, of the last one and of the last mint.
     ::fixy::Option<::fixy::pages::MonotonicReading> first_{};
     ::fixy::Option<::fixy::pages::MonotonicReading> last_{};
+    ::fixy::Option<::fixy::pages::MonotonicReading> asked_{};
     ::fixy::time::ClockReader<::fixy::ClockSource_v::Monotonic> const clock_;
 };
 

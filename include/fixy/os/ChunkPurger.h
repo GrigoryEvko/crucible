@@ -457,8 +457,10 @@ private:
 };
 
 // The purger of the host with the decay time, in a Box (one purger).  No
-// value while another purger of the host lives.  Complexity: one exchange of
-// the live count of the claim and one allocation.
+// value while another purger of the host lives, and none when the heap refuses the
+// block of the purger, whose claim is free again then.  So a caller asks again at
+// its next turn.  Complexity: one exchange of the live count of the claim and one
+// allocation.
 template <class Ctx>
     requires CtxMintsChunkPurger<Ctx>
 [[nodiscard]] ::foundation::core::Option<::foundation::core::Box<HostChunkPurger>>
@@ -466,9 +468,10 @@ mint_host_chunk_purger(Ctx const& ctx, ::foundation::os::Nanoseconds decay) noex
     namespace eff = ::foundation::effects;
     using Minted = ::foundation::core::Option<::foundation::core::Box<HostChunkPurger>>;
     CRUCIBLE_LET_ELSE(claim, detail::PurgerClaimDoor::try_take(), Minted{});
-    return Minted::some(::foundation::core::mint_box_built<HostChunkPurger>(
-        eff::extract_bare_from_ctx<eff::Effect::Alloc>(ctx),
-        [&claim, decay]() noexcept { return HostChunkPurger{static_cast<HostPurgerClaim&&>(claim), decay}; }));
+    return ::foundation::core::try_mint_box_built<HostChunkPurger>(
+               eff::extract_bare_from_ctx<eff::Effect::Alloc>(ctx),
+               [&claim, decay]() noexcept { return HostChunkPurger{static_cast<HostPurgerClaim&&>(claim), decay}; })
+        .ok();
 }
 
 // Runs body with the purger of the host in the frame of the call, so it takes no block (one

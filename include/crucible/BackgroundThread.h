@@ -346,7 +346,7 @@ struct GatheredOps {
 //
 // The cut of an iteration moves the chunks of its ops to the build stage
 // (take_oldest), and the build stage makes the columns of the trace build from
-// them (gather).  Each of the two objects has one stage as its one user.  No door
+// them (try_gather).  Each of the two objects has one stage as its one user.  No door
 // runs on the record path or on the replay path.
 class PendingOps {
 public:
@@ -439,7 +439,7 @@ public:
     }
 
     // The op at index, counted from the oldest held op.  The index is below size().  The
-    // columns of gather() hold the same facts, and this read needs no copy of them.  O(1).
+    // columns of try_gather() hold the same facts, and this read needs no copy of them.  O(1).
     [[nodiscard]] HeldOp read_op(uint64_t index) const noexcept {
         const uint64_t position = ops_.first() + index;
         return HeldOp{.entry = ops_.read<ENTRY>(position),
@@ -478,9 +478,12 @@ public:
     // here: each chunk ends when its rows stand in the result.  So only the rows of
     // one run, CHUNK_ROWS ops or CHUNK_ROWS tails with their scalars, and the rest
     // of their chunks take memory two times.  The position in the trace ring of each
-    // tail is zero, because the build does not read it.  Complexity: O(size() and
-    // the scalars), and one allocation for each column.
-    [[nodiscard]] GatheredOps gather(::foundation::effects::Alloc alloc) noexcept;
+    // tail is zero, because the build does not read it.  When the heap refuses a
+    // column, the ops end with their chunks, because the work of the ops gives no
+    // region then.  Complexity: O(size() and the scalars), and one allocation for
+    // each column.
+    [[nodiscard]] ::fixy::Result<GatheredOps, ::fixy::AllocError>
+    try_gather(::foundation::effects::Alloc alloc) noexcept;
 
 private:
     // The rows of one chunk: 23.5 KiB of ops, 2 KiB of tails or 2.5 KiB of scalars.
@@ -512,6 +515,10 @@ private:
         : ops_{from.ops_.take_front(alloc, edge.op)},
           tails_{from.tails_.take_front(alloc, edge.tail)},
           scalars_{from.scalars_.take_front(alloc, edge.scalar)} {}
+
+    // The body of try_gather, which leaves the rows that it did not reach.
+    [[nodiscard]] ::fixy::Result<GatheredOps, ::fixy::AllocError>
+    try_fill_columns_(::foundation::effects::Alloc alloc) noexcept;
 
     // The position of the first tail of the ops from position on, which is a held
     // op or the end of the ops.  O(1).
@@ -1037,7 +1044,7 @@ struct BgBuildWork {
     MetaIndex floor_behind = MetaIndex{0};
     // The held ops of the iteration with their tails, in the chunks that the detect
     // stage filled.  The build stage makes the columns of the trace build from them
-    // (PendingOps::gather).  An iteration has at most
+    // (PendingOps::try_gather).  An iteration has at most
     // IterationDetector::MAX_PERIOD ops.  A commit-only marker holds no op.
     PendingOps ops{};
     // The model whose forward the iteration is (IterationDetector::end_forward).
@@ -2029,6 +2036,11 @@ public:
     // (crucible/RegionBase.h).
     [[nodiscard]] uint64_t works_repeated() const noexcept { return works_repeated_.get(); }
 
+    // The packings that the publish stage gave up because the heap refused their memory.  The
+    // stage keeps the parts of such a region, and the next iteration that is equal to it packs
+    // them again.
+    [[nodiscard]] uint64_t packings_refused() const noexcept { return packings_refused_.get(); }
+
     // A part of the pipeline that holds messages.
     enum class MessagePart : uint8_t {
         // The ops from the record path to the drain stage.
@@ -2087,6 +2099,16 @@ private:
     // The build stage is the one writer of the two.
     ::fixy::AtomicMonotonic<uint64_t> works_built_ = ::fixy::mint_atomic_monotonic<uint64_t>(0);
     ::fixy::AtomicMonotonic<uint64_t> works_repeated_ = ::fixy::mint_atomic_monotonic<uint64_t>(0);
+    // The publish stage is the one writer.
+    ::fixy::AtomicMonotonic<uint64_t> packings_refused_ = ::fixy::mint_atomic_monotonic<uint64_t>(0);
+
+    // True after the line of tell_refused_memory_.  Each stage can write it.
+    ::fixy::Atomic<bool> has_told_refused_memory_{false};
+
+    // Writes one line on the error output at the first refused block that costs a region, and
+    // nothing at each later one.  Without the line, a program that stays on eager would not show
+    // why.  A refused purger and a refused compare cost no region, so they write no line.
+    void tell_refused_memory_() noexcept;
 
     // The retained limit of the scratch arena of the build stage.  Only the
     // constructor writes it, so each thread reads it.
@@ -3534,22 +3556,37 @@ public:
 
         TraceBuildState() noexcept = default;
 
-        // Empties the map for the next build.  O(1), and the slots of the map
-        // one time in 255 builds.
-        void start_map(::foundation::effects::Alloc a) noexcept;
+        // Empties the map for the next build, or gives the error of the heap for the first
+        // slots of a map that has none.  O(1), and the slots of the map one time in 255
+        // builds.
+        [[nodiscard]] ::fixy::Result<::fixy::Unit, ::fixy::AllocError>
+        start_map(::foundation::effects::Alloc a) noexcept;
 
         // Puts a storage that the map does not hold into it
         // (ptr_map_insert), and doubles the map first when half of its slots
         // hold an entry.  A probe key of an entry holds until the next call.
         // O(1) amortized.
+        //
+        // When the heap refuses the larger map, the map takes no later storage of this
+        // build, and the result names a slot that holds no entry of the storage.  The
+        // caller goes on and asks has_lost_a_storage at its end, so the insert has no
+        // test for a refusal on its way.  The map keeps half of its slots empty then
+        // too, so each probe ends.
         [[nodiscard]] InsertResult insert_storage(::foundation::effects::Alloc a, PtrMapKey key, StorageSource source,
                                                   SlotId slot_id) noexcept;
+
+        // True when the heap refused the memory of a storage since start_map.  The
+        // answers of the map are wrong then, so the caller gives its result up.
+        [[nodiscard]] bool has_lost_a_storage() const noexcept { return map_refusal_.is_some(); }
 
         // Doubles the slots of the map, or gives it its first ones, and puts
         // each entry of the running build into the new slots.  The map never
         // shrinks, so a loop of equal builds grows it only in its first build.
-        // Linear in the slots.
-        void grow_map(::foundation::effects::Alloc a) noexcept;
+        // A refusal of the heap leaves the map as it was, and it holds for the
+        // rest of the build, so the build asks the heap one time.  Linear in the
+        // slots.
+        [[nodiscard]] ::fixy::Result<::fixy::Unit, ::fixy::AllocError>
+        grow_map(::foundation::effects::Alloc a) noexcept;
 
         // The brand of the map.
         struct ScratchMapBrand final {};
@@ -3566,6 +3603,8 @@ public:
         // The storages that the running build put into the map.
         uint32_t map_entries_ = 0;
         uint8_t map_gen_ = 0;
+        // The reason of the heap for the refused growth of the running build, or none.
+        ::fixy::Option<::fixy::AllocError> map_refusal_{};
     };
 
 private:
@@ -3795,13 +3834,16 @@ public:
         // load_trace gives it.  The region stays eager.
         OpsPastTheSources,
         // A run of the build epoch passes the budget of the build scratch
-        // (TraceScratch::Arena::epoch_budget of TraceGraph.h), or the host
-        // refuses the commit of its pages.  The budget holds each work of the
-        // record path, so only a trace of load_trace with more than
-        // IterationDetector::MAX_PERIOD ops passes it, and the region of such a
-        // trace stays eager.  A refusal of the host tells nothing about the ops,
-        // so a later equal iteration can give the region.
+        // (TraceScratch::Arena::epoch_budget of TraceGraph.h).  The budget
+        // holds each work of the record path, so only a trace of load_trace
+        // with more than IterationDetector::MAX_PERIOD ops gives it.  The
+        // region stays eager.
         ScratchFull,
+        // The heap or the host refused a block of the build: a message, the columns
+        // of the ops, the arena of the region, the pointer map or a page of the
+        // scratch.  It tells nothing about the ops, so a later equal iteration gives
+        // the region when the host has memory again.
+        NoMemory,
     };
 
     // The count of the works that the build stage refused, for one kind of
@@ -3828,6 +3870,8 @@ private:
                 return refused_ops_past_the_sources_;
             case BuildRefusal::ScratchFull:
                 return refused_scratch_full_;
+            case BuildRefusal::NoMemory:
+                return refused_no_memory_;
             default:
                 ::fixy::unreachable();
         }
@@ -3857,6 +3901,10 @@ private:
             case BuildRefusal::ScratchFull:
                 (void)refused_scratch_full_.bump();
                 return;
+            case BuildRefusal::NoMemory:
+                (void)refused_no_memory_.bump();
+                tell_refused_memory_();
+                return;
             default:
                 ::fixy::unreachable();
         }
@@ -3871,6 +3919,7 @@ private:
     ::fixy::AtomicMonotonic<uint64_t> refused_entry_past_the_ladder_ = ::fixy::mint_atomic_monotonic<uint64_t>(0);
     ::fixy::AtomicMonotonic<uint64_t> refused_ops_past_the_sources_ = ::fixy::mint_atomic_monotonic<uint64_t>(0);
     ::fixy::AtomicMonotonic<uint64_t> refused_scratch_full_ = ::fixy::mint_atomic_monotonic<uint64_t>(0);
+    ::fixy::AtomicMonotonic<uint64_t> refused_no_memory_ = ::fixy::mint_atomic_monotonic<uint64_t>(0);
 
 public:
     // A graph and the parts of its region, or the reason that the build
@@ -4027,9 +4076,9 @@ private:
         CRUCIBLE_NO_THREAD_SAFETY;
 
 public:
-    // Why a memory plan refuses the slots of a region.  The region then has
-    // no plan, and a context replays no region with no plan, so the region
-    // stays on eager.
+    // Why a memory plan refuses the slots of a region.  After each refusal
+    // other than NoMemory, the region has no plan, and a context replays no
+    // region with no plan, so the region stays on eager.
     enum class PlanRefusal : uint8_t {
         // The span of an internal slot, rounded up to the alignment of the
         // pool, does not fit in 64 bits.  A span that saturated is such a
@@ -4050,6 +4099,10 @@ public:
         // path, so only a trace of load_trace with more than
         // IterationDetector::MAX_PERIOD ops gives it.
         OpCountTooLarge,
+        // The heap refused the memory of the packing.  It tells nothing about the slots, so
+        // the publish stage keeps the region and packs it again for the next iteration that is
+        // equal to it.  Each other caller gets it as a refusal of this plan.
+        NoMemory,
     };
 
     // The device that a memory plan is for: the rank, the size of the world
@@ -4094,8 +4147,8 @@ public:
     // plan goes into plan_storage, a plan of a DAG arena, the arrays of the
     // packing live on the heap until its end, and the result is plan_storage,
     // or a PlanRefusal: a slot whose id is not its position, a span or an end of the
-    // pool that does not fit in 64 bits, or more slots or a larger pool than a
-    // pool takes.  So each plan that the planner gives passes the
+    // pool that does not fit in 64 bits, more slots or a larger pool than a
+    // pool takes, or a heap with no memory for the packing.  So each plan that the planner gives passes the
     // preconditions of PoolAllocator::init on the count of the slots and the
     // bytes of the pool, and an activation of its region ends no process.  The
     // packing writes the offsets into the slots, and the plan copies the device

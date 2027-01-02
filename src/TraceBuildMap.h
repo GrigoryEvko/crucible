@@ -14,8 +14,9 @@ namespace crucible {
 CRUCIBLE_INLINE BackgroundThread::InsertResult
 BackgroundThread::TraceBuildState::insert_storage(::foundation::effects::Alloc a, PtrMapKey key, StorageSource source,
                                                   SlotId slot_id) noexcept {
-    if (uint64_t{map_entries_} * 2 >= scratch_map_.size()) [[unlikely]]
-        grow_map(a);
+    if (uint64_t{map_entries_} * 2 >= scratch_map_.size()) [[unlikely]] {
+        if (grow_map(a).is_err()) return InsertResult{};
+    }
     ++map_entries_;
     return ptr_map_insert(scratch_map_, map_gen_, key, source, slot_id);
 }

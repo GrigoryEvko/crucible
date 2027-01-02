@@ -2229,8 +2229,8 @@ class CrucibleNoMemoryError(MemoryError):
 
     The error covers the ring, the metadata log, the Vigil with its tables, the scratch of its build stage, the probe of
     the host in the first open, the store of a configured root, and the pool of a region.  Other refused memory still
-    ends the process: a small table of the metadata log, and each take of a stage thread after its start.  So a process
-    near its limit can end in an open.
+    ends the process: a small table of the metadata log, and each take of the drain stage and of the detect stage after
+    the start.  So a process near its limit can end in an open.
     """
 
 

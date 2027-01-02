@@ -288,6 +288,7 @@ test/ | opted-out | 11 | ABI[dlsym-finds-entry] | the case fallbacks of test_pro
 test/ | opted-out | 3 | ABI[dlsym-finds-slot] | test_process_wide_across_libraries finds the thread slot and fork epoch entries of each test library by their C names with dlsym, as it finds the heap entries, and the entry that reads the auxiliary vector that the library kept
 test/ | opted-out | 1 | ABI[ffi-records-read] | -
 test/ | opted-out | 2 | ABI[linker-wrap-graph-build] | -
+test/ | opted-out | 14 | ABI[linker-wrap-stage-memory] | one test refuses the requests of one stage of the pipeline at the doors of the heap that can refuse, the plain one and the one with huge pages, and at the commit of reserved pages through the linker wrap, so the wrappers have the raw types of these doors, and no door of the base refuses a request on demand
 test/ | opted-out | 12 | ABI[linker-wrap-vigil-memory] | -
 test/ | opted-out | 1 | ABI[meta-encode-inverts-decode] | -
 test/ | opted-out | 5 | ABI[policy-of-recording-thread] | -
@@ -336,6 +337,7 @@ test/ | region | 1 | ABI[dlsym-finds-entry] | the case fallbacks of test_process
 test/ | region | 1 | ABI[dlsym-finds-slot] | test_process_wide_across_libraries finds the thread slot and fork epoch entries of each test library by their C names with dlsym, as it finds the heap entries
 test/ | region | 1 | ABI[ffi-records-read] | -
 test/ | region | 1 | ABI[linker-wrap-graph-build] | -
+test/ | region | 1 | ABI[linker-wrap-stage-memory] | one test refuses the requests of one stage of the pipeline at the door of the heap and at the commit of reserved pages through the linker wrap, so the wrappers have the raw types of these two doors, and no door of the base refuses a request on demand
 test/ | region | 1 | ABI[linker-wrap-vigil-memory] | -
 test/ | region | 1 | ABI[meta-encode-inverts-decode] | -
 test/ | region | 1 | ABI[policy-of-recording-thread] | -

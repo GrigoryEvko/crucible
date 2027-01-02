@@ -126,17 +126,23 @@ public:
         return low;
     }
 
-    // Puts the slot behind each slot with its start or a lower one.  Complexity:
+    // Puts the slot behind each slot with its start or a lower one, or gives the error of the heap
+    // for the memory of a new block.  The list then is as it was before.  Complexity:
     // O(kBlockPacks) moves of a pack, and O(the blocks) moves of a head for a new block.
-    void insert(::foundation::effects::Alloc alloc, PlacedSlot const& slot) noexcept {
-        if (block_count_ == 0) open_block_(alloc, 0, slot.start);
+    [[nodiscard]] ::fixy::Result<::fixy::Unit, ::fixy::AllocError> insert(::foundation::effects::Alloc alloc,
+                                                                          PlacedSlot const& slot) noexcept {
+        if (block_count_ == 0) {
+            CRUCIBLE_TRY(_, open_block_(alloc, 0, slot.start));
+        }
         // The last block that starts at the start or below, or the first block.
         const std::size_t after = ::fixy::find_lower_bound_by_key(
             heads_.view().window(0, block_count_).expect(kRoom),
             [](BlockHead const& head) noexcept { return head.first_start; }, slot.start + 1);
-        const std::size_t found = after == 0 ? 0 : after - 1;
-        const std::size_t position =
-            heads_.get(found).expect(kRoom)->count == kBlockRows ? make_room_(alloc, found, slot) : found;
+        std::size_t position = after == 0 ? 0 : after - 1;
+        if (heads_.get(position).expect(kRoom)->count == kBlockRows) {
+            CRUCIBLE_TRY(made, make_room_(alloc, position, slot));
+            position = made;
+        }
 
         {
             auto head = heads_.get_mut(position).expect(kRoom);
@@ -155,6 +161,7 @@ public:
             if (head->reach >= slot.end) break;
             head->reach = slot.end;
         }
+        return ::fixy::Unit{};
     }
 
 private:
@@ -184,13 +191,15 @@ private:
     }
 
     // Opens an empty block at the position of a head, and moves the heads from there on.  The first
-    // block of a piece takes the memory of the piece.
-    void open_block_(::foundation::effects::Alloc alloc, std::size_t position, uint32_t first_start) noexcept {
+    // block of a piece takes the memory of the piece, and an error of the heap opens no block.
+    [[nodiscard]] ::fixy::Result<::fixy::Unit, ::fixy::AllocError>
+    open_block_(::foundation::effects::Alloc alloc, std::size_t position, uint32_t first_start) noexcept {
         if (block_count_ % kPieceBlocks == 0) {
             const std::size_t blocks = ::fixy::min(std::size_t{kPieceBlocks}, heads_.size() - block_count_);
+            CRUCIBLE_TRY(opened,
+                         ::fixy::try_mint_heap_array(alloc, ::fixy::ElementCount{blocks * kBlockPacks}, RowPack{}));
             auto piece = pieces_.get_mut(block_count_ / kPieceBlocks).expect(kRoom);
-            *piece = ::fixy::mint_heap_array(
-                alloc, ::fixy::HeapCount<RowPack>::expect_fits(blocks * kBlockPacks, kRoom), RowPack{});
+            *piece = std::move(opened);
         }
         const uint32_t reach = position == 0 ? 0 : heads_.get(position - 1).expect(kRoom)->reach;
         const auto moved_heads = ::fixy::copy_within(heads_, ::fixy::CopySource{::fixy::ElementCount{position}},
@@ -202,22 +211,23 @@ private:
                           .reach = reach,
                           .block = ::fixy::narrow<uint32_t>(block_count_).expect("a list has less than 2^32 blocks")};
         ++block_count_;
+        return ::fixy::Unit{};
     }
 
     // Gives the position of a block with room for the slot, beside the full block at the
-    // position.
-    [[nodiscard]] std::size_t make_room_(::foundation::effects::Alloc alloc, std::size_t position,
-                                         PlacedSlot const& slot) noexcept {
+    // position.  An error of the heap changes no block.
+    [[nodiscard]] ::fixy::Result<std::size_t, ::fixy::AllocError>
+    make_room_(::foundation::effects::Alloc alloc, std::size_t position, PlacedSlot const& slot) noexcept {
         const uint32_t block = heads_.get(position).expect(kRoom)->block;
         const uint32_t last_start =
             packs_of_(block).get(kBlockPacks - 1).expect(kRoom)->starts.at(::fixy::index<plan_lives::kLaneCount - 1>());
         if (position + 1 == block_count_ && slot.start >= last_start) {
-            open_block_(alloc, block_count_, slot.start);
+            CRUCIBLE_TRY(_, open_block_(alloc, block_count_, slot.start));
             return position + 1;
         }
         constexpr uint32_t kHalf = kBlockPacks / 2;
         const uint32_t upper_start = packs_of_(block).get(kHalf).expect(kRoom)->starts.at(::fixy::index<0>());
-        open_block_(alloc, position + 1, upper_start);
+        CRUCIBLE_TRY(_, open_block_(alloc, position + 1, upper_start));
         const uint32_t opened = heads_.get(position + 1).expect(kRoom)->block;
         for (uint32_t pack = 0; pack < kHalf; ++pack) {
             set_pack_(opened, pack, *packs_of_(block).get(kHalf + pack).expect(kRoom));

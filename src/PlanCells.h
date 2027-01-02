@@ -262,17 +262,22 @@ public:
     [[nodiscard]] std::size_t near_blocks() const noexcept { return near_.block_count(); }
     [[nodiscard]] RoundCounts const& counts() const noexcept { return counts_; }
 
-    // Takes a slot over that has its offset.  Only a round with one list takes one.
-    [[gnu::noinline]] void adopt(::foundation::effects::Alloc alloc, PlacedSlot const& slot) noexcept {
+    // Takes a slot over that has its offset.  Only a round with one list takes one.  After an
+    // error of the heap, the list does not hold the slot.
+    [[nodiscard, gnu::noinline]] ::fixy::Result<::fixy::Unit, ::fixy::AllocError>
+    adopt(::foundation::effects::Alloc alloc, PlacedSlot const& slot) noexcept {
         CRUCIBLE_PRE(counts_.is_one_list);
-        far_.insert(alloc, slot);
+        CRUCIBLE_TRY(_, far_.insert(alloc, slot));
         --counts_.far_left;
+        return ::fixy::Unit{};
     }
 
     // Puts a slot of the round at the lowest offset from low on at which span units are free
-    // over its life, and gives that offset.  A list can take memory for the slot.
-    [[nodiscard]] uint32_t place(::foundation::effects::Alloc alloc, uint32_t low, uint32_t span,
-                                 OpLife life) noexcept {
+    // over its life, and gives that offset.  A list can take memory for the slot.  After an
+    // error of the heap, a list does not hold the slot, so no later search is right, and the
+    // packing ends.
+    [[nodiscard]] ::fixy::Result<uint32_t, ::fixy::AllocError> place(::foundation::effects::Alloc alloc, uint32_t low,
+                                                                     uint32_t span, OpLife life) noexcept {
         return counts_.level_of(life).match(
             [this, alloc, low, span, life](Level level) noexcept { return place_near_(alloc, level, low, span, life); },
             [this, alloc, low, span, life]() noexcept { return place_far_(alloc, low, span, life); });
@@ -292,13 +297,13 @@ private:
         uint32_t pack = 0;
     };
 
-    [[nodiscard]] uint32_t place_near_(::foundation::effects::Alloc alloc, Level level, uint32_t low, uint32_t span,
-                                       OpLife life) noexcept {
+    [[nodiscard]] ::fixy::Result<uint32_t, ::fixy::AllocError>
+    place_near_(::foundation::effects::Alloc alloc, Level level, uint32_t low, uint32_t span, OpLife life) noexcept {
         const uint64_t sweeps_before = counts_.sweeps;
         const uint32_t start = find_near_room_(low, span, life);
         const PlacedSlot slot{.start = start, .end = start + span, .life = life};
         if (counts_.sweeps - sweeps_before > kMostSweeps) [[unlikely]] {
-            far_.insert(alloc, slot);
+            CRUCIBLE_TRY(_, far_.insert(alloc, slot));
             ++counts_.placed;
             return start;
         }
@@ -307,14 +312,16 @@ private:
         ++cell->count;
         cell->highest_end = ::fixy::max(cell->highest_end, slot.end);
         ++counts_.placed;
-        if (counts_.far_left != 0) near_.insert(alloc, slot);
+        if (counts_.far_left != 0) {
+            CRUCIBLE_TRY(_, near_.insert(alloc, slot));
+        }
         return start;
     }
 
-    [[nodiscard]] uint32_t place_far_(::foundation::effects::Alloc alloc, uint32_t low, uint32_t span,
-                                      OpLife life) noexcept {
+    [[nodiscard]] ::fixy::Result<uint32_t, ::fixy::AllocError>
+    place_far_(::foundation::effects::Alloc alloc, uint32_t low, uint32_t span, OpLife life) noexcept {
         const uint32_t start = find_far_room_(low, span, life);
-        far_.insert(alloc, PlacedSlot{.start = start, .end = start + span, .life = life});
+        CRUCIBLE_TRY(_, far_.insert(alloc, PlacedSlot{.start = start, .end = start + span, .life = life}));
         --counts_.far_left;
         return start;
     }
@@ -390,17 +397,21 @@ private:
 // from one step to the next.
 class RoundRows {
 public:
-    // The rows of a plan of the shape, with no round.
-    RoundRows(::foundation::effects::Alloc alloc, PlanShape const& shape) noexcept;
+    // The rows of a plan of the shape, with no round.  When the heap refuses the cells, the note holds
+    // the reason, and no caller begins a round.
+    RoundRows(::foundation::effects::Alloc alloc, PlanShape const& shape, ::fixy::TakeNote& note) noexcept;
 
     // Begins the round of the slots of the ids: counts the slots of each cell, picks the layout of
-    // the round, and takes the memory for it.  Complexity: O(slots of the round + the cells).
-    void begin_round(::foundation::effects::Alloc alloc, ::fixy::View<TensorSlot const> slots,
-                     ::fixy::View<uint32_t const> ids) noexcept;
+    // the round, and takes the memory for it.  After an error of the heap, the rows hold no round that
+    // a search can read.  Complexity: O(slots of the round + the cells).
+    [[nodiscard]] ::fixy::Result<::fixy::Unit, ::fixy::AllocError>
+    begin_round(::foundation::effects::Alloc alloc, ::fixy::View<TensorSlot const> slots,
+                ::fixy::View<uint32_t const> ids) noexcept;
 
-    // Begins a round of slot_count slots with one list, or begins the round in hand again.
-    // Complexity: O(slot_count).
-    void begin_list(::foundation::effects::Alloc alloc, uint32_t slot_count) noexcept;
+    // Begins a round of slot_count slots with one list, or begins the round in hand again.  An error of
+    // the heap is the one of begin_round.  Complexity: O(slot_count).
+    [[nodiscard]] ::fixy::Result<::fixy::Unit, ::fixy::AllocError> begin_list(::foundation::effects::Alloc alloc,
+                                                                              uint32_t slot_count) noexcept;
 
     // Gives the memory of the round back.
     void end_round() noexcept;
@@ -441,7 +452,8 @@ private:
 
     // Takes cell_packs packs for the cells, a list for the far slots, and a list of near_capacity blocks
     // for the slots of the cells.  A list takes the memory of its blocks when they open.
-    void take_memory_(::foundation::effects::Alloc alloc, uint32_t cell_packs, uint32_t near_capacity) noexcept;
+    [[nodiscard]] ::fixy::Result<::fixy::Unit, ::fixy::AllocError>
+    take_memory_(::foundation::effects::Alloc alloc, uint32_t cell_packs, uint32_t near_capacity) noexcept;
 
     RoundCounts counts_;
     // The frame of with_search takes each of the four arrays and gives it back.

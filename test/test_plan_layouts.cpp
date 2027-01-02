@@ -60,6 +60,7 @@ using Slots = ::fixy::HeapArray<TensorSlot>;
 
 constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
 constexpr auto kAlloc = ::foundation::effects::testing::test().alloc;
+constexpr ::fixy::Fmt<> kMemory{"the heap gives the memory of each layout"};
 
 struct Life {
     uint32_t birth = 0;
@@ -317,22 +318,24 @@ void test_a_round_goes_on_with_one_list() {
             for (uint32_t id = first; id < end; ++id) {
                 TensorSlot const& slot = *slots.get(id).expect("the round holds the slot");
                 const uint32_t span = units_of(slot.nbytes);
-                const uint32_t start = search.place(kAlloc, 0, span, life_of(slot));
+                const uint32_t start = search.place(kAlloc, 0, span, life_of(slot)).expect(kMemory);
                 const ::fixy::View<PlacedSlot const> before = placed.view().window(0, id).expect("the slots before");
                 CRUCIBLE_TEST_ASSERT(kTest, start == find_room_plainly(before, 0, span, life_of(slot)));
                 placed.set(id, PlacedSlot{.start = start, .end = start + span, .life = life_of(slot)});
             }
         };
 
-        RoundRows rows{kAlloc, lives};
-        rows.begin_round(kAlloc, slots.view(), ids.view());
+        ::fixy::TakeNote note{};
+        RoundRows rows{kAlloc, lives, note};
+        CRUCIBLE_TEST_ASSERT(kTest, note.refusal().is_none());
+        rows.begin_round(kAlloc, slots.view(), ids.view()).expect(kMemory);
         rounds_in_cells += rows.counts().is_one_list ? 0U : 1U;
         const uint32_t change = stream.next_word() % shape.slots;
         rows.with_search([&](auto& search) noexcept { place_each(search, 0, change); });
-        rows.begin_list(kAlloc, shape.slots);
+        rows.begin_list(kAlloc, shape.slots).expect(kMemory);
         rows.with_search([&](auto& search) noexcept {
             for (PlacedSlot const& slot : placed.view().window(0, change).expect("the slots before the change"))
-                search.adopt(kAlloc, slot);
+                search.adopt(kAlloc, slot).expect(kMemory);
             place_each(search, change, shape.slots);
         });
     }
@@ -364,9 +367,10 @@ void test_a_block_opens_behind_a_long_slot() {
     constexpr uint32_t kLongEnd = 10000;
     const auto pieces = run_on_a_list(kBlockRows + 1, [](auto& list) noexcept {
         for (uint32_t start = 0; start + 1 < kBlockRows; ++start)
-            list.insert(kAlloc, PlacedSlot{.start = start, .end = start + 1, .life = kFirstLife});
-        list.insert(kAlloc, PlacedSlot{.start = kBlockRows - 1, .end = kLongEnd, .life = kFirstLife});
-        list.insert(kAlloc, PlacedSlot{.start = kBlockRows, .end = kBlockRows + 1, .life = kSecondLife});
+            list.insert(kAlloc, PlacedSlot{.start = start, .end = start + 1, .life = kFirstLife}).expect(kMemory);
+        list.insert(kAlloc, PlacedSlot{.start = kBlockRows - 1, .end = kLongEnd, .life = kFirstLife}).expect(kMemory);
+        list.insert(kAlloc, PlacedSlot{.start = kBlockRows, .end = kBlockRows + 1, .life = kSecondLife})
+            .expect(kMemory);
         CRUCIBLE_TEST_ASSERT(kTest, list.block_count() == 2);
         BlockPoint point{};
         CRUCIBLE_TEST_ASSERT(kTest, list.find_room(point, kLongEnd / 2, 1, kFirstLife) == kLongEnd);
@@ -408,7 +412,7 @@ void test_one_list_beside_a_plain_walk() {
                 // that starts behind it.
                 if (set % 4 >= 2) start = stream.next_word() % (highest + 1);
                 const PlacedSlot next{.start = start, .end = start + span, .life = life};
-                list.insert(kAlloc, next);
+                list.insert(kAlloc, next).expect(kMemory);
                 placed.set(slot, next);
                 highest = ::fixy::max(highest, next.end);
             }

@@ -104,6 +104,10 @@ void push_op(PendingOps& ops, Stream stream, std::uint64_t label) {
     }
 }
 
+[[nodiscard]] crucible::GatheredOps gather(PendingOps& ops) {
+    return ops.try_gather(kAlloc).expect("the heap gives each column");
+}
+
 // True when the gathered ops are the ops of the labels from first, each with its own
 // tail, and no other tail is there.  Complexity: O(the ops and their scalars).
 [[nodiscard]] bool holds_labels_from(crucible::GatheredOps const& gathered, Stream stream, std::uint64_t first) {
@@ -161,13 +165,13 @@ void check_a_cut(Stream stream, std::uint64_t dropped, std::uint64_t taken, std:
     CRUCIBLE_TEST_ASSERT(
         kTest, work.record_count() == records_at(edge).record_start().raw() - records_at(dropped).record_start().raw());
 
-    crucible::GatheredOps const gathered = work.ops.gather(kAlloc);
+    crucible::GatheredOps const gathered = gather(work.ops);
     CRUCIBLE_TEST_ASSERT(kTest, work.ops.size() == 0 && work.ops.chunk_count() == 0 && work.record_count() == 0);
     CRUCIBLE_TEST_ASSERT(kTest, gathered.ops.size() == taken && holds_labels_from(gathered, stream, dropped));
 
     // The kept ops go on with the next pushes, as the next iteration does.
     push_op(ops, stream, count);
-    crucible::GatheredOps const rest = ops.gather(kAlloc);
+    crucible::GatheredOps const rest = gather(ops);
     CRUCIBLE_TEST_ASSERT(kTest, rest.ops.size() == kept + 1 && holds_labels_from(rest, stream, edge));
 }
 
@@ -219,7 +223,7 @@ void test_a_drop_takes_the_tails_of_its_ops() {
             CRUCIBLE_TEST_ASSERT(kTest, ops.chunk_count()
                                             <= (ops.size() + expected.tails + expected.scalars) / kChunkRows + 6);
         }
-        crucible::GatheredOps const gathered = ops.gather(kAlloc);
+        crucible::GatheredOps const gathered = gather(ops);
         CRUCIBLE_TEST_ASSERT(kTest, gathered.ops.size() == kWindow);
         CRUCIBLE_TEST_ASSERT(kTest, holds_labels_from(gathered, stream, kLabels - kWindow));
     }
@@ -248,11 +252,11 @@ void test_a_cut_can_hold_only_empty_tails() {
             cut.drop_oldest(dropped);
             std::uint64_t const left = empties - dropped;
             CRUCIBLE_TEST_ASSERT(kTest, counts_of(cut) == (TailCounts{.tails = left, .scalars = 0}));
-            crucible::GatheredOps const gathered = cut.gather(kAlloc);
+            crucible::GatheredOps const gathered = gather(cut);
             CRUCIBLE_TEST_ASSERT(kTest, gathered.ops.size() == left && gathered.tails.size() == left);
             for (ScalarTail const& tail : gathered.tails.view().column(::fixy::index<0>()))
                 CRUCIBLE_TEST_ASSERT(kTest, tail == ScalarTail{});
-            CRUCIBLE_TEST_ASSERT(kTest, holds_labels_from(ops.gather(kAlloc), kEach, kEarlier));
+            CRUCIBLE_TEST_ASSERT(kTest, holds_labels_from(gather(ops), kEach, kEarlier));
         }
     }
     ::fixy::check::pass(kTest, "  test_a_cut_can_hold_only_empty_tails: PASSED\n");
@@ -264,7 +268,7 @@ void test_empty_ops_hold_no_chunk() {
     for (Stream const stream : kStreams) {
         PendingOps ops{};
         CRUCIBLE_TEST_ASSERT(kTest, ops.size() == 0 && ops.chunk_count() == 0);
-        crucible::GatheredOps const none = ops.gather(kAlloc);
+        crucible::GatheredOps const none = gather(ops);
         CRUCIBLE_TEST_ASSERT(kTest, none.ops.size() == 0 && none.tails.size() == 0);
         for (std::uint64_t label = 0; label < 1000; ++label)
             push_op(ops, stream, label);
@@ -278,7 +282,7 @@ void test_empty_ops_hold_no_chunk() {
         CRUCIBLE_TEST_ASSERT(kTest, ops.size() == 0 && ops.chunk_count() == 0);
         for (std::uint64_t label = 20; label < 900; ++label)
             push_op(ops, stream, label);
-        CRUCIBLE_TEST_ASSERT(kTest, holds_labels_from(ops.gather(kAlloc), stream, 20));
+        CRUCIBLE_TEST_ASSERT(kTest, holds_labels_from(gather(ops), stream, 20));
     }
     ::fixy::check::pass(kTest, "  test_empty_ops_hold_no_chunk: PASSED\n");
 }

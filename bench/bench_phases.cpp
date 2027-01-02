@@ -56,7 +56,9 @@ struct BuildScratchOfBench {
     static void clear_map(State& state) noexcept { state.scratch_map_.fill(BackgroundThread::PtrSlot{}); }
     [[nodiscard]] static uint8_t& map_generation(State& state) noexcept { return state.map_gen_; }
     // The start of the map that a build makes before its first op.
-    static void start_map(State& state, ::foundation::effects::Alloc alloc) noexcept { state.start_map(alloc); }
+    static void start_map(State& state, ::foundation::effects::Alloc alloc) noexcept {
+        state.start_map(alloc).expect("the heap gives the first slots of the map");
+    }
 };
 
 }  // namespace crucible

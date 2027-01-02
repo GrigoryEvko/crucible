@@ -80,7 +80,8 @@ private:
 // it gives the same run to each call.
 class SlotPacking {
 public:
-    // The end of a packing: the figures of the plan, or its refusal.
+    // The end of a packing: the figures of the plan, or its refusal.  The refusal NoMemory can come
+    // from each part that takes memory, and the packing has no later part then.
     using End = ::fixy::Result<PlanFigures, BackgroundThread::PlanRefusal>;
 
     // Goes on with the part in hand until the pace is over, and gives the end of the
@@ -105,11 +106,13 @@ private:
     explicit SlotPacking(PlanFigures const& figures, plan_lives::SlotIds&& ids, plan_lives::OpTops&& tops,
                          plan_cells::RoundRows&& rows) noexcept;
 
-    void begin_round_(::foundation::effects::Alloc a, ::fixy::View<TensorSlot const> slots) noexcept;
+    [[nodiscard]] ::fixy::Result<::fixy::Unit, ::fixy::AllocError>
+    begin_round_(::foundation::effects::Alloc a, ::fixy::View<TensorSlot const> slots) noexcept;
     [[nodiscard]] ::fixy::Option<End> search_(::foundation::effects::Alloc a, ::fixy::View<TensorSlot> slots,
                                               PackingPace const& pace) noexcept;
     void raise_round_(::fixy::View<TensorSlot const> slots, PackingPace const& pace) noexcept;
-    void sort_for_proof_(::foundation::effects::Alloc a, ::fixy::View<TensorSlot const> slots) noexcept;
+    [[nodiscard]] ::fixy::Result<::fixy::Unit, ::fixy::AllocError>
+    sort_for_proof_(::foundation::effects::Alloc a, ::fixy::View<TensorSlot const> slots) noexcept;
     [[nodiscard]] ::fixy::Option<End> prove_(::fixy::View<TensorSlot const> slots, PackingPace const& pace) noexcept;
 
     // The end of the round of round_begin_ in the order of the search.
@@ -148,8 +151,13 @@ private:
 
 // The doors of a packing.  Each step gives the packing that is not finished, or the
 // PlannedRegion.  So no code publishes the offsets of a packing that is not finished.
+//
+// A packing that gets no memory from the heap ends, and its memory goes back.  The step then
+// gives the parts of the region, and a later start() packs them from the beginning.  So no
+// region goes to the publish with no plan for that reason: each equal iteration would publish it
+// again, and the program would stay on eager.
 struct RegionPacker final {
-    using Step = ::fixy::OneOf<PlanPacking, PlannedRegion>;
+    using Step = ::fixy::OneOf<PlanPacking, PlannedRegion, BuiltRegion::Parts>;
 
     // Checks the slots, sorts them for the search and makes the arrays.  A region with few
     // internal slots is planned at once (src/PlanFewSlots.h), and so is one whose slots the
@@ -173,6 +181,14 @@ struct RegionPacker final {
     // The packing of a run of slots before its first step, or its end, as start() gives them for a region.
     using Begun = ::fixy::OneOf<SlotPacking, SlotPacking::End>;
     [[nodiscard]] static Begun begin_slots(::foundation::effects::Alloc a, ::fixy::View<TensorSlot> slots) noexcept;
+
+private:
+    // The body of begin_slots, which leaves at the first refusal.
+    [[nodiscard]] static ::fixy::Result<Begun, BackgroundThread::PlanRefusal>
+    try_begin_(::foundation::effects::Alloc a, ::fixy::View<TensorSlot> slots) noexcept;
+
+    // The step that ends a packing: the PlannedRegion, or the parts when the heap gave no memory.
+    [[nodiscard]] static Step end_packing_(BuiltRegion::Parts parts, SlotPacking::End end) noexcept;
 };
 
 }  // namespace crucible

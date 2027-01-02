@@ -486,9 +486,9 @@ private:
     };
 
 public:
-    // The tops of num_ops ops, each at zero.  num_ops is from 1 to kMaxPlanOps.
-    // Complexity: O(ops).
-    OpTops(::foundation::effects::Alloc alloc, uint32_t num_ops) noexcept;
+    // The tops of num_ops ops, each at zero.  num_ops is from 1 to kMaxPlanOps.  When the heap
+    // refuses them, the note holds the reason, and no caller reads the tops.  Complexity: O(ops).
+    OpTops(::foundation::effects::Alloc alloc, uint32_t num_ops, ::fixy::TakeNote& note) noexcept;
 
     // Calls body with a writer of the tops, whose doors are highest_over(life),
     // raise_from(life, start, end) and cover(life, end).

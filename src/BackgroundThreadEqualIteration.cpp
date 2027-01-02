@@ -186,13 +186,13 @@ RegionBase BackgroundThread::base_of_message_(BgGraphPublish const& message) noe
 // Complexity: O(the slots).
 bool BackgroundThread::has_one_slot_for_each_key_(TraceBuildState& state, ::foundation::effects::Alloc a,
                                                   ::fixy::View<StorageKey const> keys) noexcept {
-    state.start_map(a);
+    if (state.start_map(a).is_err()) return false;
     uint32_t slot = 0;
     for (StorageKey const& key : keys) {
         if (state.insert_storage(a, key, StorageSource{}, SlotId{slot}).old_slot.is_valid()) return false;
         ++slot;
     }
-    return true;
+    return !state.has_lost_a_storage();
 }
 
 // The number of a storage is the count of the tensors before the first one on it.
@@ -203,6 +203,8 @@ uint32_t BackgroundThread::number_storage_(TraceBuildState& state, ::foundation:
     return first.is_valid() ? first.raw() : next;
 }
 
+// A compare that gets no memory gives false.  The stage then builds the work, which is right for an equal
+// iteration too, or the build refuses it for the same reason.
 bool BackgroundThread::equals_base_(BuildState& build, MetaLogConsumerView meta_log, ::foundation::effects::Alloc a,
                                     BgBuildWork const& work) noexcept {
     RegionBase const& base = build.base;
@@ -231,7 +233,7 @@ bool BackgroundThread::equals_base_(BuildState& build, MetaLogConsumerView meta_
         // then in the new iteration, and the two rows of numbers must be equal.
         CRUCIBLE_LET_ELSE(numbers_run, scratch.array(a, walk.empties, uint32_t{0}), false);
         const ::fixy::View<uint32_t> numbers = numbers_run.view();
-        state.start_map(a);
+        if (state.start_map(a).is_err()) return false;
         uint32_t next = 0;
         for (TensorMeta const& held : base.metas) {
             if (!held.data_ptr.is_none()) continue;
@@ -239,18 +241,20 @@ bool BackgroundThread::equals_base_(BuildState& build, MetaLogConsumerView meta_
                 number_storage_(state, a, held.storage_generation, next);
             ++next;
         }
-        state.start_map(a);
+        if (state.has_lost_a_storage() || state.start_map(a).is_err()) return false;
         next = 0;
-        return meta_log->walk_run(run, [&state, &next, a, numbers](::fixy::View<TensorMeta const> part) noexcept {
-            for (TensorMeta const& now : part) {
-                if (!now.data_ptr.is_none()) continue;
-                if (number_storage_(state, a, now.storage_generation, next)
-                    != *numbers.get(next).expect("the two iterations have as many of these tensors"))
-                    return false;
-                ++next;
-            }
-            return true;
-        });
+        const bool has_equal_numbers =
+            meta_log->walk_run(run, [&state, &next, a, numbers](::fixy::View<TensorMeta const> part) noexcept {
+                for (TensorMeta const& now : part) {
+                    if (!now.data_ptr.is_none()) continue;
+                    if (number_storage_(state, a, now.storage_generation, next)
+                        != *numbers.get(next).expect("the two iterations have as many of these tensors"))
+                        return false;
+                    ++next;
+                }
+                return true;
+            });
+        return has_equal_numbers && !state.has_lost_a_storage();
     });
 }
 

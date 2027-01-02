@@ -156,8 +156,8 @@ enum {
     // space or with no mapping left, so crucible_create makes no Vigil.  A later create
     // can work.  The pages of the refused ring, 5 MiB, stay in a cache of the process for
     // the next create.  Other refused memory ends the process: a small table of the
-    // metadata log, and each take of a stage thread after its start (mint_boxed_vigil of
-    // crucible/Vigil.h).
+    // metadata log, and each take of the drain stage and of the detect stage after the
+    // start (mint_boxed_vigil of crucible/Vigil.h).
     // For crucible_op_addresses, the host refused the pool of the active region.  The
     // Vigil then goes on with its replay, and a later call asks the host again.
     CRUCIBLE_HANDLE_NO_MEMORY = 9

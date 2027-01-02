@@ -94,12 +94,19 @@ constexpr ::fixy::FixedArray<uint32_t, 13> kPlanOps{1,
                                                     40000,
                                                     kMaxPlanOps};
 
+[[nodiscard]] OpTops take_tops(uint32_t num_ops) {
+    ::fixy::TakeNote note{};
+    OpTops tops{kAlloc, num_ops, note};
+    CRUCIBLE_TEST_ASSERT(kTest, note.refusal().is_none());
+    return tops;
+}
+
 // Slots at the highest top of their lives, and slots over a gap above it, as the search places them.
 void test_raises_beside_the_plain_tops() {
     ::crucible::test::PhiloxStream stream{0x544F5031U};
     for (const uint32_t num_ops : kPlanOps) {
         const bool is_exact = num_ops <= OpTops::kMostSplits * kBlockOps;
-        OpTops tops{kAlloc, num_ops};
+        OpTops tops = take_tops(num_ops);
         PlainTops plain{num_ops};
         const uint32_t raises = num_ops > 100000 ? 300 : 1500;
         tops.with_writer([&stream, &plain, num_ops, is_exact, raises](auto& writer) noexcept {
@@ -128,7 +135,7 @@ void test_raises_beside_the_plain_tops() {
 void test_covers_beside_the_plain_tops() {
     ::crucible::test::PhiloxStream stream{0x544F5032U};
     for (const uint32_t num_ops : kPlanOps) {
-        OpTops tops{kAlloc, num_ops};
+        OpTops tops = take_tops(num_ops);
         PlainTops plain{num_ops};
         const uint32_t covers = num_ops > 100000 ? 300 : 1500;
         tops.with_writer([&stream, &plain, num_ops, covers](auto& writer) noexcept {
@@ -155,7 +162,7 @@ void test_covers_beside_the_plain_tops() {
 void test_a_stack_over_a_hole() {
     for (const uint32_t num_ops :
          ::fixy::FixedArray<uint32_t, 5>{3 * kBlockOps, 300, kGroupOps, 5 * kGroupOps, kMaxPlanOps}) {
-        OpTops tops{kAlloc, num_ops};
+        OpTops tops = take_tops(num_ops);
         tops.with_writer([num_ops](auto& writer) noexcept {
             const uint32_t middle = num_ops / 2 / kBlockOps * kBlockOps;
             writer.raise_from(OpLife{.birth = middle + 6, .death = middle + 50}, 0, 2);
@@ -174,7 +181,7 @@ void test_a_stack_over_a_hole() {
 void test_rows_of_a_life() {
     ::crucible::test::PhiloxStream stream{0x544F5033U};
     static_assert(OpTops::kMostRows <= 40);
-    OpTops tops{kAlloc, kMaxPlanOps};
+    OpTops tops = take_tops(kMaxPlanOps);
     tops.with_writer([&stream](auto& writer) noexcept {
         const OpLife whole{.birth = 1, .death = kMaxPlanOps - 2};
         writer.raise_from(whole, 0, 1);

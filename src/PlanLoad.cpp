@@ -45,13 +45,13 @@ struct UnitRange {
 
 }  // namespace
 
-OpTops::OpTops(::foundation::effects::Alloc alloc, uint32_t num_ops) noexcept {
+OpTops::OpTops(::foundation::effects::Alloc alloc, uint32_t num_ops, ::fixy::TakeNote& note) noexcept {
     const uint32_t blocks = ::fixy::div_ceil(num_ops, kFanOut);
     first_group_row_ = ::fixy::div_ceil(blocks, kLaneCount);
     const uint32_t group_rows = blocks > kFanOut ? ::fixy::div_ceil(blocks, kFanOut * kLaneCount) : 0;
-    blocks_ = ::fixy::mint_heap_array(alloc, ::fixy::HeapCount<OpBlock>::of_width(blocks), OpBlock{});
-    nodes_ =
-        ::fixy::mint_heap_array(alloc, ::fixy::HeapCount<NodeRow>::of_width(first_group_row_ + group_rows), NodeRow{});
+    blocks_ = ::fixy::mint_heap_array(alloc, ::fixy::HeapCount<OpBlock>::of_width(blocks), OpBlock{}, note);
+    nodes_ = ::fixy::mint_heap_array(alloc, ::fixy::HeapCount<NodeRow>::of_width(first_group_row_ + group_rows),
+                                     NodeRow{}, note);
 }
 
 void OpTops::clear() noexcept {
@@ -60,26 +60,27 @@ void OpTops::clear() noexcept {
     has_groups_ = false;
 }
 
-SlotIds ids_of_pool_slots(::foundation::effects::Alloc alloc, ::fixy::View<TensorSlot const> slots) noexcept {
+::fixy::Result<SlotIds, ::fixy::AllocError> ids_of_pool_slots(::foundation::effects::Alloc alloc,
+                                                              ::fixy::View<TensorSlot const> slots) noexcept {
     std::size_t count = 0;
     for (TensorSlot const& slot : slots) {
         if (takes_pool_bytes(slot)) ++count;
     }
-    return ::fixy::mint_heap_array_written<uint32_t>(
-        alloc, ::fixy::HeapCount<uint32_t>::expect_fits(count, "a pool has at most kMaxNumSlots slots"),
-        [slots](auto& ids) noexcept {
-            uint32_t id = 0;
-            for (TensorSlot const& slot : slots) {
-                if (takes_pool_bytes(slot)) ids.put(id);
-                ++id;
-            }
-        });
+    return ::fixy::try_mint_heap_array_written<uint32_t>(alloc, ::fixy::ElementCount{count},
+                                                         [slots](auto& ids) noexcept {
+                                                             uint32_t id = 0;
+                                                             for (TensorSlot const& slot : slots) {
+                                                                 if (takes_pool_bytes(slot)) ids.put(id);
+                                                                 ++id;
+                                                             }
+                                                         });
 }
 
-void sort_by_offset(::foundation::effects::Alloc alloc, SlotIds& ids, ::fixy::View<TensorSlot const> slots) noexcept {
-    sort_ids(alloc, ids, ::foundation::core::order_by_key([slots](uint32_t id) noexcept -> uint32_t {
-                 return unit_key_of(slot_of(slots, id).offset_bytes);
-             }));
+::fixy::Result<::fixy::Unit, ::fixy::AllocError> sort_by_offset(::foundation::effects::Alloc alloc, SlotIds& ids,
+                                                                ::fixy::View<TensorSlot const> slots) noexcept {
+    return sort_ids(alloc, ids, ::foundation::core::order_by_key([slots](uint32_t id) noexcept -> uint32_t {
+                        return unit_key_of(slot_of(slots, id).offset_bytes);
+                    }));
 }
 
 bool are_lives_apart(::fixy::View<TensorSlot const> slots, ::fixy::View<uint32_t const> ids_by_offset,
@@ -173,11 +174,14 @@ void add_at(::fixy::HeapArray<uint64_t>& words, uint32_t op, uint64_t bytes) noe
 ::fixy::Result<::fixy::Unit, PlanFault> check_plan_lives(::foundation::effects::Alloc alloc,
                                                          ::fixy::View<TensorSlot const> slots) noexcept {
     CRUCIBLE_TRY(num_ops, count_ops(slots));
-    SlotIds ids = ids_of_pool_slots(alloc, slots);
+    static constexpr ::fixy::Fmt<> kMemory{"the heap gives the memory of the proof of a plan"};
+    SlotIds ids = ids_of_pool_slots(alloc, slots).expect(kMemory);
     if (ids.size() == 0) return ::fixy::Unit{};
-    sort_by_offset(alloc, ids, slots);
+    sort_by_offset(alloc, ids, slots).expect(kMemory);
 
-    OpTops tops{alloc, num_ops};
+    ::fixy::TakeNote note{};
+    OpTops tops{alloc, num_ops, note};
+    note.refusal().expect_none(kMemory);
     if (!are_lives_apart(slots, ids.view(), tops)) return ::fixy::err(PlanFault::SharedByte);
     return ::fixy::Unit{};
 }

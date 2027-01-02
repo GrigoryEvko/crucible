@@ -101,8 +101,9 @@ void take_markers(Ctx const& ctx, Input& input, KeptMarker& waiting,
 
 // One turn of the publish stage with a packing in hand.  The stage takes the markers that came since
 // the turn before, and then one step of the packing.  pack_on takes that step, and it is true while the
-// packing goes on.  When it ends, the region is published, or a reset made it stale.  The turn then
-// gives the waiting marker to count, if one came.  True while the packing goes on.
+// packing goes on.  When it ends, the region is published, a reset made it stale, or the host refused a
+// block of the packing.  The turn then gives the waiting marker to count, if one came.  True while the
+// packing goes on.
 template <class Ctx, class Input, class Item, class PackOn, class Count>
 [[nodiscard]] bool take_packing_turn(Ctx const& ctx, Input& input, KeptMarker& waiting,
                                      ::fixy::Option<::fixy::concurrent::Received<Item>>& stashed, PackOn const& pack_on,

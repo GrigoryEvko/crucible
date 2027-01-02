@@ -1,7 +1,7 @@
 // The bodies of the trace build of crucible/BackgroundThread.h: the scratch
-// buffers of the build, the columns of the held ops (PendingOps::gather),
+// buffers of the build, the columns of the held ops (PendingOps::try_gather),
 // build_trace_ and build_trace_columns_.  The build stage of the pipeline calls
-// gather and build_trace_ for each work item.
+// try_gather and build_trace_ for each work item.
 //
 // The trace build is a unit of its own, so its compile runs beside the
 // compile of the pipeline unit src/BackgroundThread.cpp.
@@ -54,14 +54,22 @@ struct NestMark {
     OpDepth depth{};
 };
 
+// The refusal of a build for a refused run of its scratch: the host gave no memory for
+// the run, or the run passes the budget of the scratch.
+[[nodiscard]] BackgroundThread::BuildRefusal refusal_of_scratch_(TraceScratch::Epoch const& scratch) noexcept {
+    return scratch.commit_refusal().is_some() ? BackgroundThread::BuildRefusal::NoMemory
+                                              : BackgroundThread::BuildRefusal::ScratchFull;
+}
+
 // The refusal of a build for a refusal of the plan of its partition.  A plan
 // that does not fit in a View is a count of the scan that no run holds.
-[[nodiscard]] BackgroundThread::BuildRefusal build_refusal_of_(::foundation::core::PartitionRefusal refusal) noexcept {
+[[nodiscard]] BackgroundThread::BuildRefusal build_refusal_of_(::foundation::core::PartitionRefusal refusal,
+                                                               TraceScratch::Epoch const& scratch) noexcept {
     switch (refusal) {
         case ::foundation::core::PartitionRefusal::RowsPastTheView:
             return BackgroundThread::BuildRefusal::RunCountMismatch;
         case ::foundation::core::PartitionRefusal::ScratchFull:
-            return BackgroundThread::BuildRefusal::ScratchFull;
+            return refusal_of_scratch_(scratch);
         default:
             ::fixy::unreachable();
     }
@@ -122,36 +130,51 @@ TraceScratch::TraceScratch(Backing&& backing) noexcept : arena{::fixy::mint_epoc
 // most two chunks.  The scalars of the tails of a run can lie in more.  A drop
 // keeps a chunk with free places after its last row, so the last chunk of each
 // queue ends at the clear.
-GatheredOps PendingOps::gather(::foundation::effects::Alloc alloc) noexcept {
+::fixy::Result<GatheredOps, ::fixy::AllocError> PendingOps::try_gather(::foundation::effects::Alloc alloc) noexcept {
+    ::fixy::Result<GatheredOps, ::fixy::AllocError> gathered = try_fill_columns_(alloc);
+    clear();
+    return gathered;
+}
+
+::fixy::Result<GatheredOps, ::fixy::AllocError>
+PendingOps::try_fill_columns_(::foundation::effects::Alloc alloc) noexcept {
     PendingOps const& held = *this;
     const uint64_t first = ops_.first();
     const uint64_t first_tail = tails_.first();
-    TraceOpColumns columns = ::fixy::mint_heap_columns_in_runs<CHUNK_ROWS>(
-        alloc, ::fixy::ElementCount{ops_.size()},
-        [&ops = ops_, first](size_t end) noexcept { ops.drop_before(first + end); },
-        [&held, first](size_t index) noexcept -> TraceRing::Entry { return held.ops_.read<ENTRY>(first + index); },
-        [&held, first](size_t index) noexcept -> MetaIndex {
-            return held.ops_.read<RECORDS>(first + index).meta_start();
-        },
-        [&held, first](size_t index) noexcept -> ScopeHash { return held.ops_.read<SCOPE_HASH>(first + index); },
-        [&held, first](size_t index) noexcept -> CallsiteHash { return held.ops_.read<CALLSITE_HASH>(first + index); },
-        [&held, first](size_t index) noexcept -> OpDepth { return held.ops_.read<DEPTH>(first + index); },
-        [&held, first, first_tail](size_t index) noexcept -> OpTail {
-            const HeldTail tail = held.ops_.read<TAIL>(first + index);
-            if (!tail.has_tail()) return OpTail{};
-            return OpTail::at(count_tails_between(tail_ordinal_of(first_tail), tail.ordinal()));
-        });
-    ::fixy::HeapColumns<ScalarTail> tails = ::fixy::mint_heap_columns_in_runs<CHUNK_ROWS>(
-        alloc, ::fixy::ElementCount{tails_.size()},
-        [&ops = *this, first_tail](size_t end) noexcept { ops.drop_tails_before_(first_tail + end); },
-        [&held, first_tail](size_t index) noexcept -> ScalarTail { return held.read_tail_(first_tail + index); });
-    clear();
+    CRUCIBLE_TRY(
+        columns,
+        ::fixy::try_mint_heap_columns_in_runs<CHUNK_ROWS>(
+            alloc, ::fixy::ElementCount{ops_.size()},
+            [&ops = ops_, first](size_t end) noexcept { ops.drop_before(first + end); },
+            [&held, first](size_t index) noexcept -> TraceRing::Entry { return held.ops_.read<ENTRY>(first + index); },
+            [&held, first](size_t index) noexcept -> MetaIndex {
+                return held.ops_.read<RECORDS>(first + index).meta_start();
+            },
+            [&held, first](size_t index) noexcept -> ScopeHash { return held.ops_.read<SCOPE_HASH>(first + index); },
+            [&held, first](size_t index) noexcept -> CallsiteHash {
+                return held.ops_.read<CALLSITE_HASH>(first + index);
+            },
+            [&held, first](size_t index) noexcept -> OpDepth { return held.ops_.read<DEPTH>(first + index); },
+            [&held, first, first_tail](size_t index) noexcept -> OpTail {
+                const HeldTail tail = held.ops_.read<TAIL>(first + index);
+                if (!tail.has_tail()) return OpTail{};
+                return OpTail::at(count_tails_between(tail_ordinal_of(first_tail), tail.ordinal()));
+            }));
+    CRUCIBLE_TRY(
+        tails,
+        ::fixy::try_mint_heap_columns_in_runs<CHUNK_ROWS>(
+            alloc, ::fixy::ElementCount{tails_.size()},
+            [&ops = *this, first_tail](size_t end) noexcept { ops.drop_tails_before_(first_tail + end); },
+            [&held, first_tail](size_t index) noexcept -> ScalarTail { return held.read_tail_(first_tail + index); }));
     return GatheredOps{.ops = std::move(columns), .tails = std::move(tails)};
 }
 
-void BackgroundThread::TraceBuildState::start_map(::foundation::effects::Alloc a) noexcept {
-    if (scratch_map_.size() == 0) [[unlikely]]
-        grow_map(a);
+::fixy::Result<::fixy::Unit, ::fixy::AllocError>
+BackgroundThread::TraceBuildState::start_map(::foundation::effects::Alloc a) noexcept {
+    map_refusal_ = ::fixy::none;
+    if (scratch_map_.size() == 0) [[unlikely]] {
+        CRUCIBLE_TRY(_, grow_map(a));
+    }
     map_entries_ = 0;
     // Each fresh slot holds the generation zero, so no build has it.
     ++map_gen_;
@@ -160,14 +183,23 @@ void BackgroundThread::TraceBuildState::start_map(::foundation::effects::Alloc a
         scratch_map_.fill(PtrSlot{});
         map_gen_ = 1;
     }
+    return ::fixy::Unit{};
 }
 
-CRUCIBLE_COLD void BackgroundThread::TraceBuildState::grow_map(::foundation::effects::Alloc a) noexcept {
+CRUCIBLE_COLD ::fixy::Result<::fixy::Unit, ::fixy::AllocError>
+BackgroundThread::TraceBuildState::grow_map(::foundation::effects::Alloc a) noexcept {
+    for (::fixy::AllocError const refused : map_refusal_)
+        return ::fixy::err(refused);
     const uint64_t slots = ::fixy::max(uint64_t{MIN_PTR_MAP_CAP}, uint64_t{scratch_map_.size()} * 2);
     CRUCIBLE_FATAL_INVARIANT(slots <= MAX_PTR_MAP_CAP);
+    CRUCIBLE_TRY(larger, ::fixy::try_mint_masked_array<PtrSlot>(
+                             a, ::fixy::MaskedCount::check(slots).expect("two times a power of two is a power of two"))
+                             .map_err([&refusal = map_refusal_](::fixy::AllocError refused) noexcept {
+                                 refusal = ::fixy::some(refused);
+                                 return refused;
+                             }));
     decltype(scratch_map_) grown{};
-    grown.replace(::fixy::mint_masked_array<PtrSlot>(
-        a, ::fixy::MaskedCount::check(slots).expect("two times a power of two is a power of two")));
+    grown.replace(std::move(larger));
     for (uint64_t position = 0; position < scratch_map_.size(); ++position) {
         const PtrSlot held = scratch_map_.read_masked(position);
         if (held.gen != map_gen_) continue;
@@ -177,6 +209,7 @@ CRUCIBLE_COLD void BackgroundThread::TraceBuildState::grow_map(::foundation::eff
         grown.write_masked(probe, held);
     }
     scratch_map_.replace(grown.take());
+    return ::fixy::Unit{};
 }
 
 BackgroundThread::TraceBuild BackgroundThread::build_trace_(TraceBuildState& state, MetaLogConsumerView meta_log,
@@ -277,7 +310,7 @@ BackgroundThread::TraceBuild BackgroundThread::build_trace_columns_(
     auto planned =
         ::foundation::core::mint_partition_plan<ScalarPartShape, TensorPartShape>(trace_data, scan_op, a, scratch);
     if (planned.is_err()) [[unlikely]] {
-        return ::fixy::err(build_refusal_of_(planned.err().expect("the test above found the refusal")));
+        return ::fixy::err(build_refusal_of_(planned.err().expect("the test above found the refusal"), scratch));
     }
     auto plan = std::move(planned).expect("the test above found the plan");
     // The budget of the scratch counts the words of a row of BuildPlan.
@@ -360,18 +393,25 @@ BackgroundThread::TraceBuild BackgroundThread::build_trace_columns_(
     run_bytes = plus_run(run_bytes, run_of(total_outputs, sizeof(SlotId)));
     run_bytes = plus_run(run_bytes, run_of(slot_cap, sizeof(TensorSlot)));
     run_bytes = plus_run(run_bytes, run_of(total_tail_scalars, sizeof(ScalarTailSlot)));
+    //
+    // The arena takes its block here, before the build writes a run.  So each later make of
+    // the region finds its bytes, and a heap with no memory refuses the work at one place.
+    CRUCIBLE_LET_ELSE(empty_arena,
+                      ::fixy::try_mint_box_built<::fixy::BumpArena<DagArena>>(
+                          a, [arena_block = kRegionFixedBytes.plus(
+                                  run_bytes)]() noexcept { return ::fixy::mint_bump_arena<DagArena>(arena_block); }),
+                      ::fixy::err(BuildRefusal::NoMemory));
     auto [region_block, region_arena] =
-        ::fixy::with_mut(::fixy::mint_box<::fixy::BumpArena<DagArena>>(a, kRegionFixedBytes.plus(run_bytes)),
-                         [a, block, first_bytes](::fixy::BumpArena<DagArena>& arena) noexcept {
-                             return arena.try_take_block(a, block, first_bytes);
-                         });
-    static_cast<void>(std::move(region_block).expect("the host gives the block of a region"));
+        ::fixy::with_mut(std::move(empty_arena), [a, block, first_bytes](::fixy::BumpArena<DagArena>& arena) noexcept {
+            return arena.try_take_block(a, block, first_bytes);
+        });
+    if (region_block.is_err()) return ::fixy::err(BuildRefusal::NoMemory);
 
     // The edges of the build are a run of the scratch arena, which ends with
     // its epoch.  Each input and each output adds at most one edge, and
     // num_edges bounds every read of the edges.
     CRUCIBLE_LET_ELSE(local_edges_run, scratch.array(a, total_inputs + total_outputs, Edge{}),
-                      ::fixy::err(BuildRefusal::ScratchFull));
+                      ::fixy::err(refusal_of_scratch_(scratch)));
     // A plain View of an arena run: the View carries no brand of its arena.
     const ::fixy::View<Edge> local_edges = local_edges_run.view();
 
@@ -407,7 +447,7 @@ BackgroundThread::TraceBuild BackgroundThread::build_trace_columns_(
                     a, scratch, std::move(graph_slot),
                     TraceGraphShape{.num_ops = count, .num_slots = fill.num_slots, .max_meta_end = max_meta_end},
                     local_edges.prefix_up_to(fill.num_edges)),
-                TraceBuild{::fixy::err(BuildRefusal::ScratchFull)});
+                TraceBuild{::fixy::err(refusal_of_scratch_(scratch))});
             graph->content_hash = fill.content_hash;
             return TraceBuild{BuiltTrace{.graph = graph,
                                          .region = BuiltRegion::Parts{.parcel = std::move(parcel),
@@ -474,7 +514,7 @@ BuiltRegion::Seal<Fresh> BackgroundThread::fill_region_runs_(
     // slots, or a total of the scan that wrapped, gives a run that does not
     // hold the total of its shape.  The fill then seals the runs at once and
     // refuses the region, and so does a refused run of the scratch, past its
-    // budget or with no page of the host.
+    // budget or with no page of the host, and a pointer map that gets no memory.
     const auto refuse_fill = [&fill, &frame, a, &op_frame_run, &meta_frame_run, &scalar_frame_run, &source_frame_run,
                               &slot_frame_run, &tail_frame_run](BuildRefusal refusal) noexcept {
         fill.refusal = ::fixy::Option<BuildRefusal>::some(refusal);
@@ -486,13 +526,15 @@ BuiltRegion::Seal<Fresh> BackgroundThread::fill_region_runs_(
                                                                                 source_frame_run, slot_frame_run),
                       refuse_fill(BuildRefusal::RunCountMismatch));
 
-    state.start_map(a);
+    if (state.start_map(a).is_err()) [[unlikely]]
+        return refuse_fill(BuildRefusal::NoMemory);
 
     // The slots of the build are a run of the scratch arena, which ends with
     // its epoch.  The run of the slots is exactly the slot_cap slots of this
     // call, so a slot id below slot_cap reads its slot with the one compare
     // of the run.  The edges of the build go into local_edges.
-    CRUCIBLE_LET_ELSE(local_slots_run, scratch.array(a, slot_cap, SlotInfo{}), refuse_fill(BuildRefusal::ScratchFull));
+    CRUCIBLE_LET_ELSE(local_slots_run, scratch.array(a, slot_cap, SlotInfo{}),
+                      refuse_fill(refusal_of_scratch_(scratch)));
     // A plain View of an arena run: the View carries no brand of its arena.
     const ::fixy::View<SlotInfo> local_slots = local_slots_run.view();
     uint32_t next_slot_raw = 0;
@@ -508,7 +550,7 @@ BuiltRegion::Seal<Fresh> BackgroundThread::fill_region_runs_(
 
     // The ops whose nest is open, for the rule of the same storage below.
     // Each op pushes one mark, so the stack holds at most count marks.
-    CRUCIBLE_LET_ELSE(nest_stack_run, scratch.array(a, count, NestMark{}), refuse_fill(BuildRefusal::ScratchFull));
+    CRUCIBLE_LET_ELSE(nest_stack_run, scratch.array(a, count, NestMark{}), refuse_fill(refusal_of_scratch_(scratch)));
     // A plain View of an arena run: the View carries no brand of its arena.
     const ::fixy::View<NestMark> nest_stack = nest_stack_run.view();
     uint32_t nest_top = 0;
@@ -862,6 +904,10 @@ BuiltRegion::Seal<Fresh> BackgroundThread::fill_region_runs_(
         // bit-identical to that pass by construction and needs no second walk.
         content_fold.fold(te);
     }
+
+    // With a lost storage, the slots and the edges of the loop are wrong.
+    if (state.has_lost_a_storage()) [[unlikely]]
+        return refuse_fill(BuildRefusal::NoMemory);
 
     // Each slot of the build becomes a TensorSlot of the region, in the
     // order of the slot ids.  compute_memory_plan sets the offset later.  An
