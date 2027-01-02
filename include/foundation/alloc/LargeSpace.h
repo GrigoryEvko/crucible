@@ -80,9 +80,12 @@
 // Frames
 //   Two sets of bits tell the granules with a frame (framed) and the ones that were free at the last pass of the purge
 //   (aged).  Each granule of a block has a frame and is not aged, so a take asks the bits of its place.
-//   A hole is warm when each of its granules is so.  A give makes a warm hole, and two warm holes make one.  Only a step of
+//   A run is warm when each of its granules is so.  A give makes a warm hole, and two warm holes make one.  Only a step of
 //   the purge and a chunk take that from a hole.  A take in a warm hole reads no bit, so a block of 1 GiB costs as much as
 //   one of 4 MiB.  A place of a note is warm too while no such step came after its give, also in a hole that is not.
+//   The bits are for the runs that are not warm, so a block of granules that no block had before writes none.  Such a run
+//   writes its bits when another run joins it, when a step of the purge finds it, or when a chunk asks for its granules
+//   (write_frames_).  A block has at most 1 GiB, so that write has at most 256 words.
 //   Only the give of a block writes a note.  A place that a take found and that no block used can have no frame, so it goes
 //   back with no note (FreePlace).
 //
@@ -193,6 +196,16 @@ enum class RunState : std::uint32_t {
     returned = 3,
 };
 
+// What a run tells about the frames of its granules (the frames).  Two joined runs have the facts that both of them have.
+struct RunFrames final {
+    // Each granule has a frame and is not aged.
+    static constexpr std::uint32_t kWarm = 1;
+    // The bits of the granules tell their state.
+    static constexpr std::uint32_t kWritten = 2;
+    // No granule had a frame before.
+    static constexpr std::uint32_t kUnused = 4;
+};
+
 // The table reads zero before the first write, which is a record that no run uses.  Half a cache line.
 struct RunRecord final {
     GranuleRun run{};
@@ -207,8 +220,8 @@ struct RunRecord final {
     RunSlot above = RunSlot::none;
     // The list of a hole (the places).
     std::uint16_t list = 0;
-    // 1 for a hole whose granules each have a frame and are not aged (the frames).
-    std::uint16_t is_warm = 0;
+    // The facts of RunFrames.
+    std::uint16_t frames = 0;
 };
 
 // The granules of a word that have a frame, and the ones of them that were free at the last pass (the purge).  And the
@@ -516,14 +529,17 @@ public:
     [[nodiscard]] CRUCIBLE_INLINE FreePlace take_top(TopPlace place) noexcept {
         RunRecord& end = run_(RunSlot::end);
         RunSlot slot = end.below;
+        std::uint32_t frames = RunFrames::kWritten | RunFrames::kUnused;
         if (place.first() != top()) {
             free_ -= run_(slot).run.count;
             unlink_(records_, slot);
+            write_frames_(slot);
+            frames &= run_(slot).frames;
         } else {
             slot = take_record_();
             put_beside_(records_, slot, end.below, RunSlot::end);
         }
-        start_block_(records_, slot, place.run_, 0);
+        start_block_(records_, slot, place.run_, frames);
         raise_top_(place.end());
         return FreePlace{slot, place.first()};
     }
@@ -545,15 +561,22 @@ public:
     }
     // Complexity: O(1) for a warm place, and else as above.
     [[nodiscard]] std::uint32_t count_frames(FreePlace const& place) const noexcept {
-        RunRecord const& block = run_(place.slot_);
-        return block.is_warm != 0 ? block.run.count : count_frames(block.run);
+        return count_run_frames_(place.slot_);
+    }
+    // The frames of the hole that a place past the last block begins with.
+    [[nodiscard]] std::uint32_t count_frames(TopPlace const& place) const noexcept {
+        return place.first() == top() ? 0 : count_run_frames_(run_(RunSlot::end).below);
     }
 
-    // Complexity: O(1) for a warm place, and else O(n) for n words of the bits.
+    // Complexity: O(1) for a warm place and for one that no block had before, and else O(n) for n words of the bits.
     template <class Old>
     [[nodiscard]] CRUCIBLE_INLINE NewBlock note_frames(FreePlace place, Old& old) noexcept {
-        RunRecord const& block = run_(place.slot_);
-        if (block.is_warm == 0) return NewBlock{block.run, set_frames_(block.run, old)};
+        RunRecord& block = run_(place.slot_);
+        if ((block.frames & RunFrames::kUnused) != 0) {
+            block.frames = RunFrames::kWarm;
+            return NewBlock{block.run, block.run.count};
+        }
+        if ((block.frames & RunFrames::kWarm) == 0) return NewBlock{block.run, set_frames_(block.run, old)};
         old.add_run(block.run);
         return NewBlock{block.run, 0};
     }
@@ -624,6 +647,7 @@ public:
                 GranuleRun const hole = run_(slot).run;
                 // Each later list has shorter holes.
                 if (hole.count < count) return FreePlace{};
+                write_frames_(slot);
                 for (std::uint32_t at = (hole.first + count - 1) / count * count; at + count <= hole.end();
                      at += count) {
                     if (places-- == 0) return FreePlace{};
@@ -646,7 +670,7 @@ public:
         RunRecord& block = run_(place.slot_);
         each_word_(block.run,
                    [this](std::uint32_t word, std::uint64_t mask) noexcept { word_at_(word).framed &= ~mask; });
-        block.is_warm = 0;
+        block.frames = RunFrames::kWritten;
         put_back_(place.slot_);
     }
 
@@ -671,7 +695,11 @@ public:
             std::uint32_t const end = run.run.end();
             pass_at_ = ::foundation::core::max(pass_at_, run.run.first);
             if (run.state.load_acquire() == RunState::hole) {
-                run.is_warm = 0;
+                if ((run.frames & RunFrames::kWritten) == 0) {
+                    write_frames_(pass_);
+                    words -= ::foundation::core::min(words, run.run.count / kGranulesOfWord);
+                }
+                run.frames = RunFrames::kWritten;
                 while (pass_at_ < end) {
                     if (most == 0 || words == 0 || in_call_.size() == kRunsOfCall) return PassEnd::goes_on;
                     GranuleRun const due = find_due_(GranuleRun{pass_at_, end - pass_at_}, most, words);
@@ -829,6 +857,19 @@ private:
         });
         return fresh;
     }
+    // Writes the bits of a warm run that has none.  The run stays warm.  Complexity: O(n) for n words, and O(1) for a run with
+    // its bits.
+    [[gnu::noinline]] void write_frames_(RunSlot slot) noexcept {
+        RunRecord& run = run_(slot);
+        if ((run.frames & RunFrames::kWritten) != 0) return;
+        NoOldRuns old{};
+        static_cast<void>(set_frames_(run.run, old));
+        run.frames |= RunFrames::kWritten;
+    }
+    [[nodiscard]] std::uint32_t count_run_frames_(RunSlot slot) const noexcept {
+        RunRecord const& run = run_(slot);
+        return (run.frames & RunFrames::kWarm) != 0 ? run.run.count : count_frames(run.run);
+    }
     // The granules of a word with no frame, and the aged ones.
     [[nodiscard]] CRUCIBLE_INLINE std::uint64_t cold_bits_(std::uint64_t word) const noexcept {
         GranuleWord const& bits = word_at_(word);
@@ -881,10 +922,10 @@ private:
         record_(records, above).below = slot;
     }
     // Makes a block of the granules in the record, which has its place between its neighbors.
-    CRUCIBLE_INLINE void start_block_(Records records, RunSlot slot, GranuleRun run, std::uint16_t is_warm) noexcept {
+    CRUCIBLE_INLINE void start_block_(Records records, RunSlot slot, GranuleRun run, std::uint32_t frames) noexcept {
         RunRecord& block = record_(records, slot);
         block.run = run;
-        block.is_warm = is_warm;
+        block.frames = ::foundation::core::wrapping_narrow<std::uint16_t>(frames);
         block.state.store_release(RunState::live);
         entry_of_(run.first).store_release(slot);
     }
@@ -978,21 +1019,21 @@ private:
                 || is_in_a_call_(GranuleRun{last.run.first, count}))
                 return Spot{};
         }
-        is_warm = run_(slot).is_warm;
+        is_warm = run_(slot).frames & RunFrames::kWarm;
         return Spot{slot, run_(slot).run.first};
     }
     // Takes the place out of the hole and makes a block of it.  The parts of the hole beside it stay holes, and the first
-    // one of them keeps the record of the hole.  So a note of another place there finds its hole at once.  The block is as
-    // warm as the hole was.  Complexity: O(1).
+    // one of them keeps the record of the hole.  So a note of another place there finds its hole at once.  Each part has the
+    // facts of the hole about its frames.  Complexity: O(1).
     [[nodiscard]] CRUCIBLE_INLINE RunSlot cut_(RunSlot slot, GranuleRun place) noexcept {
         Records const records = records_;
         RunRecord& hole = record_(records, slot);
         GranuleRun const whole = hole.run;
-        std::uint16_t const is_warm = hole.is_warm;
+        std::uint16_t const frames = hole.frames;
         free_ -= place.count;
         if (whole == place) {
             unlink_(records, slot);
-            start_block_(records, slot, place, is_warm);
+            start_block_(records, slot, place, frames);
             return slot;
         }
         RunSlot const block = take_record_();
@@ -1007,18 +1048,19 @@ private:
                 put_beside_(records, rest, block, record_(records, block).above);
                 RunRecord& behind = record_(records, rest);
                 behind.run = GranuleRun{place.end(), whole.end() - place.end()};
-                behind.is_warm = is_warm;
+                behind.frames = frames;
                 behind.state.store_release(RunState::hole);
                 link_(records, rest, list_of_(behind.run.count));
             }
         }
-        start_block_(records, block, place, is_warm);
+        start_block_(records, block, place, frames);
         return block;
     }
 
-    // Makes one hole of a block and of the holes beside it, and gives the record of that hole.  The hole is warm when the
-    // block and each of these holes are.  Complexity: O(1).
-    CRUCIBLE_INLINE RunSlot free_run_(RunSlot slot, GranuleRun run, std::uint32_t is_warm) noexcept {
+    // Makes one hole of a block and of the holes beside it, and gives the record of that hole.  The hole has the facts of
+    // RunFrames that the block and each of these holes have.  Complexity: O(1), and one write of the bits for a run that has
+    // none.
+    CRUCIBLE_INLINE RunSlot free_run_(RunSlot slot, GranuleRun run, std::uint32_t frames) noexcept {
         Records const records = records_;
         RunRecord& own = record_(records, slot);
         free_ += run.count;
@@ -1029,15 +1071,17 @@ private:
         if (lower.state.load_acquire() == RunState::hole) {
             std::uint32_t count = lower.run.count + run.count;
             RunSlot behind = above;
-            is_warm &= lower.is_warm;
+            frames &= lower.frames;
             if (upper.state.load_acquire() == RunState::hole) {
                 count += upper.run.count;
                 behind = upper.above;
-                is_warm &= upper.is_warm;
+                frames &= upper.frames;
                 unlink_(records, above);
                 drop_run_(records, above, below);
             }
-            lower.is_warm = ::foundation::core::wrapping_narrow<std::uint16_t>(is_warm);
+            if ((frames & RunFrames::kWritten) == 0) [[unlikely]]
+                frames |= write_each_(slot, below, behind == above ? RunSlot::none : above);
+            lower.frames = ::foundation::core::wrapping_narrow<std::uint16_t>(frames);
             lower.above = behind;
             record_(records, behind).below = below;
             drop_run_(records, slot, below);
@@ -1045,23 +1089,35 @@ private:
             return below;
         }
         if (upper.state.load_acquire() == RunState::hole) {
-            upper.is_warm = ::foundation::core::wrapping_narrow<std::uint16_t>(is_warm & upper.is_warm);
+            frames &= upper.frames;
+            if ((frames & RunFrames::kWritten) == 0) [[unlikely]]
+                frames |= write_each_(slot, above, RunSlot::none);
+            upper.frames = ::foundation::core::wrapping_narrow<std::uint16_t>(frames);
             upper.below = below;
             lower.above = above;
             drop_run_(records, slot, above);
             resize_(records, above, GranuleRun{run.first, run.count + upper.run.count});
             return above;
         }
-        own.is_warm = ::foundation::core::wrapping_narrow<std::uint16_t>(is_warm);
+        own.frames = ::foundation::core::wrapping_narrow<std::uint16_t>(frames);
         own.state.store_release(RunState::hole);
         link_(records, slot, list_of_(run.count));
         return slot;
     }
+    // Writes the bits of each of the runs that has none, and gives the fact that they are there.  The record none has no run.
+    [[nodiscard, gnu::noinline]] std::uint32_t write_each_(RunSlot block, RunSlot beside, RunSlot other) noexcept {
+        write_frames_(block);
+        write_frames_(beside);
+        write_frames_(other);
+        return RunFrames::kWritten;
+    }
     // Each granule of a block has a frame and is not aged, so its hole starts warm.
-    CRUCIBLE_INLINE void give_(RunSlot slot, GranuleRun run) noexcept { note_(run, free_run_(slot, run, 1)); }
+    CRUCIBLE_INLINE void give_(RunSlot slot, GranuleRun run) noexcept {
+        note_(run, free_run_(slot, run, run_(slot).frames | RunFrames::kWarm));
+    }
     void put_back_(RunSlot slot) noexcept {
         RunRecord const& place = run_(slot);
-        static_cast<void>(free_run_(slot, place.run, place.is_warm));
+        static_cast<void>(free_run_(slot, place.run, place.frames));
     }
     [[gnu::noinline]] void push_(RunSlot slot) noexcept {
         RunRecord& block = run_(slot);
@@ -1100,7 +1156,7 @@ private:
             marks_ &= ~(((std::uint64_t{1} << kMarkBits) - 1) << age * kMarkBits);
             RunSlot const hole = find_hole_of_(note_holes_.at(at), place);
             if (hole == RunSlot::none || is_in_a_call_(place)) break;
-            is_warm = run_(hole).is_warm;
+            is_warm = run_(hole).frames & RunFrames::kWarm;
             if (age < noted_ - first_warm_) is_warm = 1;
             return Spot{hole, place.first};
         }

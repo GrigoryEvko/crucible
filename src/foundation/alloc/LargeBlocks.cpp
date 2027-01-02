@@ -169,8 +169,7 @@ FreePlace LargeBlocks::take_warm_(std::uint32_t index, std::uint32_t count) noex
     // The hole at the end of the space can be too short alone, and a growth makes it long enough.
     TopPlace const longer = space.find_top(count);
     if (longer.is_empty()) return FreePlace{};
-    GranuleRun const hole{longer.first(), space.top() - longer.first()};
-    return 2 * space.count_frames(hole) >= count ? grow_(index, count) : FreePlace{};
+    return 2 * space.count_frames(longer) >= count ? grow_(index, count) : FreePlace{};
 }
 
 FreePlace LargeBlocks::grow_(std::uint32_t index, std::uint32_t count) noexcept {
@@ -459,13 +458,20 @@ LargeSpace::Census LargeSpace::census() const noexcept {
             ++(state == RunState::returned ? sum.returned : sum.blocks);
             sum.is_whole = sum.is_whole && run.count >= kFewestGranules && entry_of_(run.first).load_acquire() == slot;
         }
-        bool const has_warm_bits = state != RunState::hole || own.is_warm != 0;
-        each_word_(run, [this, &sum, has_warm_bits](std::uint32_t word, std::uint64_t mask) noexcept {
-            GranuleWord const& bits = word_at_(word);
-            sum.framed_granules += core::wrapping_narrow<std::uint32_t>(core::popcount(bits.framed & mask));
-            // A granule of a block and of a warm hole has a frame and is not aged.
-            if (has_warm_bits) sum.is_whole = sum.is_whole && (bits.framed & ~bits.aged & mask) == mask;
-        });
+        bool const is_warm = state != RunState::hole || (own.frames & RunFrames::kWarm) != 0;
+        bool const is_unused = (own.frames & RunFrames::kUnused) != 0;
+        sum.framed_granules += count_run_frames_(slot);
+        if ((own.frames & RunFrames::kWritten) == 0) {
+            // Only a warm run has no bits.
+            sum.is_whole = sum.is_whole && own.frames == RunFrames::kWarm;
+        } else {
+            each_word_(run, [this, &sum, is_warm, is_unused](std::uint32_t word, std::uint64_t mask) noexcept {
+                GranuleWord const& bits = word_at_(word);
+                // A granule of a block and of a warm hole has a frame and is not aged.
+                if (is_warm) sum.is_whole = sum.is_whole && (bits.framed & ~bits.aged & mask) == mask;
+                if (is_unused) sum.is_whole = sum.is_whole && (bits.framed & mask) == 0;
+            });
+        }
         before = slot;
         at = run.end();
     }

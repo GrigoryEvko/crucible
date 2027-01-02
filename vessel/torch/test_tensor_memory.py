@@ -2,7 +2,7 @@
 """The heap of Crucible gives the memory of the CPU tensors of PyTorch, when the switch is on (tensor_memory.h).
 
 Each case runs in a child of its own, because the first session of a process decides for the whole process.  A block of
-the heap of more than 128 KiB starts at a whole count of 64 KiB (foundation/alloc/LargeBlocks.h).  The C library maps
+the heap of more than 2 MiB starts at a whole count of 64 KiB (foundation/alloc/LargeBlocks.h).  The C library maps
 each block of more than 1 MiB on its own here, and such a block starts 64 bytes after the start of a page.  So a case
 tells the two apart by the address.
 

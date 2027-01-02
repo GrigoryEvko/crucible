@@ -13,7 +13,8 @@
 //     space makes no move, because the kernel could then end the map of the chunk and give no new one.
 //   - Each space of a node serves, and then a take gives no block.
 //   - Two live blocks share no granule, also when the last hole serves a block behind a shorter hole of its list.
-//   - A process whose limit refuses the reservation gets no large block, and the heap door gives a slot or a span.
+//   - A process whose limit refuses the reservation gets no large block, and the heap door gives a slot or a span.  So does
+//     a host whose address space has no room for the reservation, such as one with 39 bits.
 //   - The process can write 32 MiB of a space first, and then the pieces that its blocks need, and no granule after them.
 //     Two pieces beside each other stay two mappings.  A take whose piece the kernel refuses to open gives no block and
 //     keeps no granule.
@@ -484,6 +485,43 @@ void refused_reservation_gives_no_block(TestRunnerCtx const& test) {
     };
     run_child(test, body);
     pass(test, "  refused_reservation_gives_no_block: PASSED\n");
+}
+
+// The kernel refuses each map whose bytes are a whole count of 4 GiB.  Only the reservation of the spaces is such a map, and
+// the maps of a sanitizer for its own records.
+void small_address_space_gives_no_block(TestRunnerCtx const& test) {
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+    constexpr bool kHasOwnMaps = true;
+#else
+    constexpr bool kHasOwnMaps = false;
+#endif
+    if constexpr (kHasOwnMaps) {
+        static_cast<void>(test);
+        core::report(core::Sink::Err,
+                     "small_address_space_gives_no_block: SKIPPED (a sanitizer maps whole counts of 4 GiB)\n");
+        return;
+    }
+    auto const body = [&test] noexcept {
+        CRUCIBLE_TEST_ASSERT(test, !alloc::process_large_blocks.is_open());
+        if (!::crucible::test::filter_call({.call = ::crucible::test::FilteredSyscall::mmap,
+                                            .argument = ::crucible::test::CallArgument::second,
+                                            .value = 0,
+                                            .error = core::some(os::Errno::enomem)}))
+            fp::exit_now(test, kNoFilter);
+        CRUCIBLE_TEST_ASSERT(test, take(3 * kMiB) == kNoBlock && !alloc::process_large_blocks.is_open());
+        take_from_the_heap_door<256 * 1024>(test);
+        take_from_the_heap_door<3 * kMiB>(test);
+        take_from_the_heap_door<200 * kMiB>(test);
+    };
+    fp::ChildReport const report =
+        fp::wait(fp::spawn_child(test, body).expect("the test starts a child")).expect("the test waits for its child");
+    if (report.is_exit_with(kNoFilter)) {
+        core::report(core::Sink::Err,
+                     "small_address_space_gives_no_block: SKIPPED (the host refuses a filter of the system calls)\n");
+        return;
+    }
+    require_clean_exit(test, report);
+    pass(test, "  small_address_space_gives_no_block: PASSED\n");
 }
 
 // The process can write the pieces of its blocks.  Each other granule of a space stays closed, so a program that locks
@@ -968,6 +1006,7 @@ void run_each_case_of_one_thread() noexcept {
                      "(qemu-user ignores a limit of the address space)\n");
     } else {
         refused_reservation_gives_no_block(test);
+        small_address_space_gives_no_block(test);
         limit_of_the_address_space_ends_the_moves(test);
     }
     live_blocks_share_no_granule(test);
