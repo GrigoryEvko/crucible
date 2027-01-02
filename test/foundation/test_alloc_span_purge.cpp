@@ -55,6 +55,7 @@
 #include <utility>
 
 #include "../filtered_call.h"
+#include "filled_run.h"
 #include "limited_child.h"
 #include "smaps_record.h"
 
@@ -142,11 +143,8 @@ public:
 }
 
 // True when each byte of the view reads zero.
-[[nodiscard]] bool reads_zero(core::View<std::uint8_t> bytes) noexcept {
-    std::uint8_t seen = 0;
-    for (std::uint8_t const byte : bytes)
-        seen = static_cast<std::uint8_t>(seen | byte);
-    return seen == 0;
+[[nodiscard]] bool reads_zero(core::View<std::uint8_t const> bytes) noexcept {
+    return ::crucible::test::holds_only(bytes, 0);
 }
 
 // The same for the zeroed form of a span that a take gave.

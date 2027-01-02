@@ -122,6 +122,7 @@
 #include <foundation/effects/Effect.h>
 
 #include "../filtered_call.h"
+#include "filled_run.h"
 #include "limited_child.h"
 
 #include <cstddef>
@@ -1675,10 +1676,7 @@ void takes_during_a_decommit_get_other_spans(TestRunnerCtx const& test) {
         while (taken.size() != 0) {
             alloc::NodeSpan span = taken.take_last().expect("the list holds a span");
             std::uint8_t const wanted = taken.size() < kSpans ? kStamp : std::uint8_t{0};
-            bool is_whole = true;
-            for (std::uint8_t const byte : span.view())
-                is_whole = is_whole && byte == wanted;
-            CRUCIBLE_TEST_ASSERT(test, is_whole);
+            CRUCIBLE_TEST_ASSERT(test, ::crucible::test::holds_only(span.view(), wanted));
         }
     });
     require_clean_exit(test, report);
@@ -1917,10 +1915,7 @@ void take_old_span_and_write_it(TestRunnerCtx const& test, alloc::SpanSource& so
     alloc::UnwrittenSpan taken = source.take_unwritten(on_node_zero(bytes)).expect("the span of the case");
     CRUCIBLE_TEST_ASSERT(test, taken.old_bytes().raw() == bytes);
     alloc::NodeSpan span = std::move(taken).zeroed();
-    std::uint8_t seen = 0;
-    for (std::uint8_t const byte : span.view())
-        seen = static_cast<std::uint8_t>(seen | byte);
-    CRUCIBLE_TEST_ASSERT(test, seen == 0);
+    CRUCIBLE_TEST_ASSERT(test, ::crucible::test::holds_only(span.view(), 0));
     core::fill(span.view(), kStamp);
 }
 
@@ -2057,10 +2052,7 @@ void second_request_after_a_refusal_reads_zero(TestRunnerCtx const& test) {
         alloc::SpanCounts const after = alloc::process_span_counts();
         CRUCIBLE_TEST_ASSERT(test, clock_reads.load_acquire() == 0 && after.fresh_maps == before.fresh_maps);
         CRUCIBLE_TEST_ASSERT(test, after.stack_takes == before.stack_takes + 1);
-        std::uint8_t seen = 0;
-        for (std::uint8_t const byte : block.view())
-            seen = static_cast<std::uint8_t>(seen | byte);
-        CRUCIBLE_TEST_ASSERT(test, seen == 0);
+        CRUCIBLE_TEST_ASSERT(test, ::crucible::test::holds_only(block.view(), 0));
     });
     require_exit_with_filter(test, report);
     pass(test, "  second_request_after_a_refusal_reads_zero: PASSED\n");

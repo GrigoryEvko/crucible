@@ -66,6 +66,7 @@
 
 #include "../door_keys.h"
 #include "../filtered_call.h"
+#include "filled_run.h"
 #include "limited_child.h"
 #include "smaps_record.h"
 
@@ -268,10 +269,7 @@ void cleared_span_reads_zero_at_each_byte(TestRunnerCtx const& test) {
         alloc::SpanCounts const before = source.counts();
         alloc::NodeSpan again = source.take(request_of(bytes)).expect("a span at the start of a clear");
         CRUCIBLE_TEST_ASSERT(test, source.counts().stack_takes == before.stack_takes + 1);
-        std::uint8_t seen = 0;
-        for (std::uint8_t const byte : again.view())
-            seen = static_cast<std::uint8_t>(seen | byte);
-        CRUCIBLE_TEST_ASSERT(test, seen == 0 && again.view().size() == bytes);
+        CRUCIBLE_TEST_ASSERT(test, again.view().size() == bytes && ::crucible::test::holds_only(again.view(), 0));
     }
     pass(test, "  cleared_span_reads_zero_at_each_byte: PASSED\n");
 }
