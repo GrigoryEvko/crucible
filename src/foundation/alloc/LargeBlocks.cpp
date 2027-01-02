@@ -36,13 +36,11 @@ namespace foundation::alloc {
 namespace {
 
 // The bytes of a page of the fill, the most pages of records that a growth keeps ahead of the last full one, the pages
-// that one growth fills at most, the fewest of them while a page is ahead, and the granules of a space from which on each
-// record gets its frame at its first write.
+// that one growth fills at most, and the fewest of them while a page is ahead.
 constexpr std::uint32_t kFillPageBytes = 4096;
 constexpr std::uint32_t kPagesAhead = 16;
 constexpr std::uint32_t kPagesOfFill = 6;
 constexpr std::uint32_t kFewestPagesOfFill = 4;
-constexpr std::uint32_t kLastFilled = std::uint32_t{1} << 18;
 
 // The turns of one step of the purge.  Each one covers a bounded walk of a space (LargeSpace::step_pass).
 constexpr std::uint32_t kTurnsOfPurge = 64;
@@ -294,7 +292,7 @@ bool LargeBlocks::open_more_(std::uint32_t index, std::uint32_t end) noexcept {
 void LargeBlocks::fill_ahead_(std::uint32_t index) noexcept {
     LargeSpace& space = spaces_[index];
     std::uint32_t const used = space.top() - space.first();
-    if (used >= kLastFilled || os::host_page_bytes().raw() != kFillPageBytes) {
+    if (os::host_page_bytes().raw() != kFillPageBytes) {
         space.note_next_fill(~std::uint32_t{0});
         return;
     }
