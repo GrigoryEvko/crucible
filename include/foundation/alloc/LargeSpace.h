@@ -101,6 +101,7 @@
 //
 // This header is in the layer F0_primitives of utils/rule-table.txt.
 
+#include <foundation/ByteSeal.h>
 #include <foundation/Linear.h>
 #include <foundation/Platform.h>
 #include <foundation/core/Array.h>
@@ -329,6 +330,7 @@ private:
     constexpr explicit FreePlace(GranuleRun run) noexcept : run_{run} {}
 
     GranuleRun run_{};
+    [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
 };
 
 // The block of a place, and the count of its granules that had no frame.
@@ -355,6 +357,7 @@ private:
     constexpr explicit TopPlace(GranuleRun run) noexcept : run_{run} {}
 
     GranuleRun run_{};
+    [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
 };
 
 // Each function that names no exception is for the thread with the turn.

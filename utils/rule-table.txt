@@ -1149,6 +1149,11 @@ witness <foundation/alloc/EpochArena.h> no-match | foundation::alloc::Epoch<foun
 witness <foundation/alloc/EpochArena.h> deleted | foundation::alloc::EpochCoreDoor | foundation::alloc::EpochCoreDoor{}
 witness <foundation/alloc/EpochArena.h> private | foundation::alloc::detail::EpochCore | foundation::alloc::detail::EpochCore{forge::rvalue<foundation::os::Reservation>(), forge::rvalue<foundation::os::CommittedRange>()}
 witness <foundation/alloc/EpochArena.h> private | foundation::alloc::EpochSlot<int, foundation::alloc::EpochOf<forge::owner::arena>> | foundation::alloc::EpochSlot<int, foundation::alloc::EpochOf<forge::owner::arena>>{nullptr}
+# Only a space of the large blocks makes a place of its granules, so a forger
+# with a run gives no block back as a place, and it cannot move the end of a
+# space.
+witness <foundation/alloc/LargeSpace.h> private | foundation::alloc::FreePlace | foundation::alloc::FreePlace{forge::rvalue<foundation::alloc::GranuleRun>()}
+witness <foundation/alloc/LargeSpace.h> private | foundation::alloc::TopPlace | foundation::alloc::TopPlace{forge::rvalue<foundation::alloc::GranuleRun>()}
 # A Layout keeps its constructor from its two words private.  Its one
 # friend is mint_layout, and its static members of, of_array and of_bytes
 # check the facts of a layout, so no request that the allocation door
