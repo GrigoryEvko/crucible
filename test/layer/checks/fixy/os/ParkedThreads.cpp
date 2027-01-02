@@ -1,5 +1,5 @@
-// The compile-time checks of fixy/os/ParkedThreads.h: who can use an owner, and the size of a
-// seat.
+// The compile-time checks of fixy/os/ParkedThreads.h: who can use an owner, and the lines of a
+// seat and of a call.
 
 #include <fixy/os/ParkedThreads.h>
 
@@ -37,5 +37,8 @@ static_assert(!CtxParksThreads<BgLoadCtx, ::foundation::algebra::lattices::cpu_c
 
 // Six lines for each seat (the memory), so the thread of one seat writes no line of another one.
 static_assert(sizeof(detail::ParkedSeat) == 384 && alignof(detail::ParkedSeat) == 64);
+
+// One line for a call, so the threads that count their ends write no line of a different object.
+static_assert(sizeof(detail::ParkedCall) == 64 && alignof(detail::ParkedCall) == 64);
 
 }  // namespace fixy::thread::parked_threads_checks

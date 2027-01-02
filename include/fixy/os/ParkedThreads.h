@@ -188,7 +188,9 @@ struct BodiesLeft final {
 // One call on parked threads, in the frame of its door.  The door waits for the last body,
 // so each thread that counts its end finds the call.  Its doors are atomics, and the control
 // has one value from the constructor on, so two threads can use the call at the same time.
-class[[= ::foundation::transfer::synchronized{}]] ParkedCall final : ::foundation::Pinned<ParkedCall> {
+// Each thread writes the count of the bodies, and the caller spins on it.  So the call has a
+// cache line of its own, whatever else stands in the frame of the door.
+class alignas(64)[[= ::foundation::transfer::synchronized{}]] ParkedCall final : ::foundation::Pinned<ParkedCall> {
 public:
     // The calling thread builds the call, so the control is the one of the caller.
     ParkedCall() noexcept = default;
@@ -544,10 +546,14 @@ public:
             }
         }
         call_.expect_bodies(static_cast<std::uint32_t>(claims_.size()));
+        // The first body can end before the last one starts, and its count takes the line of the
+        // call from this thread.  So the two values are read before the first body starts.
+        ::foundation::core::ErasedCall const count_end = call_.count_end();
+        ::foundation::os::FpControlWord const control = call_.control();
         std::size_t position = 0;
         for (ParkedSeat::Claim const& claim : claims_) {
             for (auto const task : tasks.get(position))
-                claim.call(task->work, call_.count_end(), call_.control());
+                claim.call(task->work, count_end, control);
             ++position;
         }
         return ::foundation::core::Unit{};
