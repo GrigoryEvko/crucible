@@ -60,6 +60,18 @@ struct HoardingAtTheEnd {
         return PlaceFacts{.places = count_of(4), .when_full = FullAnswer::waits, .held_by_ender = count_of(5)};
     }
 };
+// A channel with no facts of its type, which states its sure room alone.
+struct StatesRoomAlone {
+    static constexpr std::size_t sure_room = 2;
+};
+// A part whose starting thread misses so many of its four places.
+template <std::size_t Missed>
+struct Missing {
+    using value_type = int;
+    [[nodiscard]] static consteval PlaceFacts place_facts() noexcept {
+        return PlaceFacts{.places = count_of(4), .when_full = FullAnswer::waits, .missed_by_starter = count_of(Missed)};
+    }
+};
 struct Nameless {
     [[nodiscard]] static consteval PlaceFacts place_facts() noexcept {
         return PlaceFacts{.places = count_of(4), .when_full = FullAnswer::waits};
@@ -112,6 +124,12 @@ static_assert(!StatesPlaces<Unbounded> && !StatesPlaces<Silent> && !StatesPlaces
 static_assert(!StatesPlaces<HoardingAtTheEnd> && !StatesPlaces<int>);
 static_assert(StatesPlaces<Sided<SideCount::one, SideCount::each>>
               && !StatesPlaces<Sided<SideCount::each, SideCount::one>>);
+// The sure room is the places without the missed ones, and a part with none is no part.  A proof of a
+// wait counts it, and for a type with no facts it counts the stated capacity.
+static_assert(StatesPlaces<Missing<3>> && !StatesPlaces<Missing<4>> && !StatesPlaces<Missing<5>>);
+static_assert(sure_room_or<Missing<3>>(4) == 1 && sure_room_or<Missing<0>>(4) == 4 && sure_room_or<int>(4) == 4);
+static_assert(StatesSureRoom<StatesRoomAlone> && StatesSureRoom<Missing<3>> && !StatesSureRoom<int>);
+static_assert(!StatesPlaces<StatesRoomAlone> && sure_room_or<StatesRoomAlone>(4) == 2);
 
 // A part with a size of its mint has facts for each size, and no facts of its type alone.  In an owner
 // that states the largest size, it is a part with a bound.  An owner with no size, or with the size

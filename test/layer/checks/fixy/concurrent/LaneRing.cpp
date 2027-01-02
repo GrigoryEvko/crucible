@@ -48,8 +48,13 @@ static_assert(WideRing<LaneCount{3}>::place_facts()
               == PlaceFacts{.places = ElementCount{std::size_t{192}},
                             .starters = SideCount::many,
                             .order = ::foundation::alloc::EndOrder::first_in_first_out,
-                            .held_by_ender = ElementCount{std::size_t{3 * 15}}});
+                            .held_by_ender = ElementCount{std::size_t{3 * 15}},
+                            .missed_by_starter = ElementCount{std::size_t{2 * 64 + 15}}});
 static_assert(WideRing<LaneCount{1}>::place_facts().starters == SideCount::one);
+// A producer has its own lane, without the places that the consumer gives back later.  The channel
+// around the ring and the parked form state the same room.
+static_assert(WideRing<LaneCount{1}>::place_facts().sure_room().raw() == 64 - 15
+              && WideRing<LaneCount{3}>::place_facts().sure_room().raw() == 64 - 15);
 // In the smallest lanes, the consumer holds back no more than the ring has (StatesPlaces).
 static_assert(::foundation::alloc::StatesPlaces<LaneRing<std::uint64_t, 1, LaneCount{1}, LanesOwner>>
               && ::foundation::alloc::StatesPlaces<LaneRing<std::uint64_t, 1, LaneCount{3}, LanesOwner>>);

@@ -8445,6 +8445,10 @@ fixy_neg_compile_test(neg_topology_probe_tree_needs_test_ctx
 fixy_test(test_pipeline_dispatch)
 fixy_test(test_pipeline_dag)
 
+# The room that the proof of a loop counts for a channel: the longest period that
+# the proof admits goes through on a real wire, on real lanes and on a real merge.
+fixy_test(test_loop_room)
+
 # The CPUs of the stages of a threaded run: the order of the candidates and
 # the claims, on a planted tree of eight CPUs in two cache clusters of four,
 # and two threaded runs at the same time on the host.
@@ -8810,6 +8814,18 @@ fixy_neg_compile_test(neg_stage_loop_capacity_disagrees
   "static assertion failed"
   "loop: the ends of 'channel 4' state two capacities: 8 and 4\\."
   "neg_stage_loop_capacity_disagrees\\.cpp:[0-9]+:[0-9]+: +required from here")
+
+# The sure room of a channel (the marked system): no place that the receiver still
+# holds back, and no cell of the lane of another producer.
+fixy_neg_compile_test(neg_stage_loop_counts_a_place_held_back
+  "static assertion failed"
+  "liveness: a cycle of waits holds no token: sender sends 'channel 0' step 8 <- receiver receives 'channel 0' step 1 <- receiver receives 'channel 1' step 0"
+  "neg_stage_loop_counts_a_place_held_back\\.cpp:[0-9]+:[0-9]+: +required from here")
+
+fixy_neg_compile_test(neg_stage_loop_counts_another_lane
+  "static assertion failed"
+  "liveness: a cycle of waits holds no token: sender sends 'channel 0' step 5 <- receiver receives 'channel 0' step 1 <- receiver receives 'channel 1' step 0"
+  "neg_stage_loop_counts_another_lane\\.cpp:[0-9]+:[0-9]+: +required from here")
 
 fixy_neg_compile_test(neg_stage_loop_arms_disagree_on_capacity
   "static assertion failed"

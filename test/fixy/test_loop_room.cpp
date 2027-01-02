@@ -1,0 +1,264 @@
+// The room that the proof of a loop counts for a channel (fixy/concurrent/StageNet.h), beside the
+// room that the producer of the real channel gets.
+//
+// The loop is the one of period_loop.h, whose period stops when its items need more room than the
+// channel has.  The test asks the proof for the longest period that it admits, and runs that period on
+// the real channel.  One thread makes the steps of the two processes, and a round with no step ends
+// the run.  So the run ends by its steps and reads no clock.
+
+#include "period_loop.h"
+
+#include <fixy/Core.h>
+#include <fixy/check/Check.h>
+#include <fixy/concurrent/MergeChannel.h>
+#include <fixy/concurrent/MergeRing.h>
+#include <fixy/concurrent/PermissionedChannel.h>
+#include <fixy/concurrent/StageNet.h>
+#include <foundation/Linear.h>
+#include <foundation/alloc/PlaceFacts.h>
+#include <foundation/effects/Ctx.h>
+#include <foundation/permissions/Permission.h>
+
+#include <cstddef>
+#include <utility>
+
+namespace {
+
+namespace cc = ::fixy::concurrent;
+namespace eff = ::foundation::effects;
+namespace perm = ::foundation::permissions;
+
+constexpr ::fixy::TestRunnerCtx kTest{eff::testing::test()};
+constexpr eff::cap::Nondet kNondet = eff::testing::test().nondet;
+
+struct ChannelName {};
+
+// ── The loop that the proof reads ─────────────────────────────────────────
+
+template <class Channel, std::size_t First, std::size_t Rest>
+inline constexpr bool admits_period = cc::check_loop<period_loop::Loop<Channel, First, Rest>>().is_admitted();
+
+// The correct twins of the fixtures neg_stage_loop_counts_*: each has one item less.
+static_assert(admits_period<period_loop::Ring<1, 8>, 1, 7> && !admits_period<period_loop::Ring<1, 8>, 1, 8>);
+static_assert(admits_period<period_loop::Ring<2, 4>, 1, 4> && !admits_period<period_loop::Ring<2, 4>, 1, 5>);
+
+// The items of the longest period that the proof admits, when the receiver takes First items first.
+template <class Channel, std::size_t First, std::size_t Rest = 0>
+[[nodiscard]] consteval std::size_t count_longest_period() noexcept {
+    if constexpr (admits_period<Channel, First, Rest + 1>) {
+        return count_longest_period<Channel, First, Rest + 1>();
+    } else {
+        return First + Rest;
+    }
+}
+
+// ── The run on the real channel ───────────────────────────────────────────
+
+// The period of one run: all its items, and the items that the receiver takes before its wait.
+struct Period {
+    std::size_t items = 0;
+    std::size_t first = 0;
+};
+
+// The period with the items of the longest one that the proof admits, and more items than it.
+template <class Channel, std::size_t First>
+[[nodiscard]] constexpr Period period_of(std::size_t more) noexcept {
+    constexpr std::size_t longest = count_longest_period<Channel, First>();
+    return Period{.items = longest + more, .first = First};
+}
+
+// The steps that the two processes made before they ended or stopped.
+struct PeriodRun {
+    std::size_t pushed = 0;
+    std::size_t taken = 0;
+    bool has_signal = false;
+    bool is_signal_taken = false;
+
+    [[nodiscard]] constexpr bool is_through(Period period) const noexcept {
+        return pushed == period.items && taken == period.items && is_signal_taken;
+    }
+};
+
+// True when the receive gave an item.
+template <class Received>
+[[nodiscard]] bool gives_item(Received received) noexcept {
+    return std::move(received).match([](int) noexcept { return true; }, [](cc::RingEmpty) noexcept { return false; },
+                                     [](cc::StreamEnded) noexcept { return false; });
+}
+
+// Runs one period, and reports its steps.  push and take are one try of a push and of a receive, and
+// each gives true for a step.  Each round gives each process one try of its next step.  True when the
+// period went through.  Complexity: linear in the items.
+template <class Push, class Take>
+[[nodiscard]] bool goes_through(::fixy::TextView name, Period period, Push const& push, Take const& take) noexcept {
+    PeriodRun run{};
+    bool has_moved = true;
+    while (has_moved && !run.is_through(period)) {
+        has_moved = false;
+        if (run.pushed < period.items) {
+            if (push()) {
+                ++run.pushed;
+                has_moved = true;
+            }
+        } else if (!run.has_signal) {
+            run.has_signal = true;
+            has_moved = true;
+        }
+        if (run.taken == period.first && !run.is_signal_taken) {
+            run.is_signal_taken = run.has_signal;
+            has_moved = has_moved || run.is_signal_taken;
+        } else if (run.taken < period.items && take()) {
+            ++run.taken;
+            has_moved = true;
+        }
+    }
+    ::fixy::report(::fixy::Sink::Out, "  {}: {} items, {} before the wait: pushed {}, taken {}\n", name, period.items,
+                   period.first, run.pushed, run.taken);
+    return run.is_through(period);
+}
+
+// ── The channels ──────────────────────────────────────────────────────────
+
+// Each kind runs a period on a new channel, with more items than the longest admitted one.  A channel
+// takes the brand of the root of its call site, so its type exists only in the function of the run.
+
+template <std::size_t Cells>
+struct Wire {
+    template <std::size_t First>
+    [[nodiscard]] static bool runs(std::size_t more) noexcept {
+        auto root = perm::mint_permission_root<cc::channel_tag::Whole<cc::ChannelForm::wire, ChannelName>>();
+        using Channel = cc::channel_t<int, Cells, decltype(root)>;
+        Channel wire{};
+        auto [producer_perm, consumer_perm] =
+            perm::mint_permission_split<typename Channel::producer_tag, typename Channel::consumer_tag>(
+                std::move(root));
+        bool is_through = false;
+        cc::with_ends(wire, std::move(producer_perm), std::move(consumer_perm),
+                      [&is_through, more](auto producer, auto consumer) noexcept {
+                          is_through = goes_through(
+                              "wire", period_of<Channel, First>(more),
+                              [&producer]() noexcept { return producer.try_push(1); },
+                              [&consumer]() noexcept { return gives_item(consumer.try_receive()); });
+                          ::foundation::linear::drop(std::move(consumer));
+                      });
+        return is_through;
+    }
+};
+
+// One process sends, so it holds one lane, and the other lanes end before the run.
+template <std::size_t Lanes, std::size_t Cells>
+struct LaneSet {
+    template <std::size_t First>
+    [[nodiscard]] static bool runs(std::size_t more) noexcept {
+        auto root = perm::mint_permission_root<cc::channel_tag::Whole<cc::ChannelForm::lanes, ChannelName>>();
+        using Channel = cc::channel_t<int, Cells, decltype(root), cc::LaneCount{Lanes}>;
+        auto [producer_root, consumer_perm] =
+            perm::mint_permission_split<typename Channel::producer_tag, typename Channel::consumer_tag>(
+                std::move(root));
+        auto parts = cc::mint_lanes_channel<Channel>(std::move(producer_root));
+        auto& channel = parts.channel();
+        bool is_through = false;
+        cc::with_consumer(
+            channel, std::move(consumer_perm),
+            [&is_through, more,
+             lanes = parts.take_lanes().expect("the first take gives the first set")](auto opened) mutable noexcept {
+                auto [lane, ... others] = std::move(lanes);
+                (::foundation::linear::drop(std::move(others)), ...);
+                static_cast<void>(
+                    cc::with_producer(
+                        kNondet, std::move(lane),
+                        [&is_through, more, consumer = std::move(opened)](auto producer) mutable noexcept {
+                            is_through = goes_through(
+                                "lanes", period_of<Channel, First>(more),
+                                [&producer]() noexcept { return producer.try_push(1); },
+                                [&consumer]() noexcept { return gives_item(consumer.try_receive()); });
+                            ::foundation::linear::drop(std::move(consumer));
+                        })
+                        .expect("the pool lends a producer while its root is in the pool"));
+            });
+        return is_through;
+    }
+};
+
+// One of the two producers closes before the run.
+template <std::size_t Cells>
+struct Merge {
+    using Shape = cc::MergeOf<int, cc::LaneCells{Cells}, cc::LaneCount{2}>;
+
+    template <std::size_t First>
+    [[nodiscard]] static bool runs(std::size_t more) noexcept {
+        return cc::mint_merge<Shape>(
+            eff::testing::test().alloc, Shape::producer_count::template constant<2>(),
+            [more](auto& channel, auto consumer, auto producers) noexcept {
+                using Channel = std::remove_cvref_t<decltype(channel)>;
+                auto second = producers.take_last().expect("the list holds two producers");
+                auto producer = producers.take_last().expect("the list holds two producers");
+                static_cast<void>(std::move(second).close());
+                bool const is_through = goes_through(
+                    "merge", period_of<Channel, First>(more), [&producer]() noexcept { return producer.try_push(1); },
+                    [&consumer]() noexcept { return gives_item(consumer.try_receive(kNondet)); });
+                static_cast<void>(std::move(producer).close());
+                static_cast<void>(std::move(consumer).close());
+                std::move(producers).expect_empty("the list held two producers");
+                return is_through;
+            });
+    }
+};
+
+// A merge ring whose constructor takes the count of its lanes.  It has no facts of its type alone, so
+// the proof reads its constant sure_room.  One of the three lanes has a writer.
+template <std::size_t Cells>
+struct LaneBlock {
+    struct Owner {
+        template <class Ring>
+        [[nodiscard]] static typename Ring::ConsumerProof consumer() noexcept {
+            return typename Ring::ConsumerProof{};
+        }
+    };
+    using Ring = cc::MergeRing<int, cc::LaneCells{Cells}, cc::lanes_of_the_mint, Owner>;
+    static_assert(!::foundation::alloc::StatesPlaces<Ring> && ::foundation::alloc::StatesSureRoom<Ring>);
+
+    template <std::size_t First>
+    [[nodiscard]] static bool runs(std::size_t more) noexcept {
+        Ring ring{eff::testing::test().alloc, cc::MintedLaneCount::constant<3>()};
+        typename Ring::ConsumerProof const proof = Owner::template consumer<Ring>();
+        auto writer = ring.open_next_lane(proof);
+        return goes_through(
+            "lane block", period_of<Ring, First>(more), [&writer]() noexcept { return writer.try_push(1); },
+            [&ring, &proof]() noexcept { return ring.try_pop(proof, kNondet).is_some(); });
+    }
+};
+
+// Runs the longest period that the proof admits, for each count of items before the wait from 1 on.
+// True when each of them goes through.
+template <class Kind, std::size_t... First>
+[[nodiscard]] bool run_longest_periods(std::index_sequence<First...>) noexcept {
+    bool is_sound = true;
+    ((is_sound = Kind::template runs<First + 1>(0) && is_sound), ...);
+    return is_sound;
+}
+
+}  // namespace
+
+int main() {
+    bool is_sound = run_longest_periods<Wire<8>>(std::make_index_sequence<2>{});
+    // The receiver holds back one item of a lane of 8 cells, and up to three of a lane of 16.
+    is_sound = run_longest_periods<LaneSet<1, 8>>(std::make_index_sequence<2>{}) && is_sound;
+    is_sound = run_longest_periods<LaneSet<1, 16>>(std::make_index_sequence<4>{}) && is_sound;
+    // The sender holds one lane, and the channel has two.
+    is_sound = run_longest_periods<LaneSet<2, 4>>(std::make_index_sequence<2>{}) && is_sound;
+    is_sound = run_longest_periods<Merge<8>>(std::make_index_sequence<2>{}) && is_sound;
+    is_sound = run_longest_periods<LaneBlock<8>>(std::make_index_sequence<2>{}) && is_sound;
+    CRUCIBLE_TEST_ASSERT(kTest, is_sound && "the proof admits a loop that stops on the real channel");
+
+    // One item more stops where the receiver holds back the most.  So the proof refuses no longer
+    // period that goes through for each count of items before the wait.
+    CRUCIBLE_TEST_ASSERT(kTest, !Wire<8>::runs<1>(1));
+    CRUCIBLE_TEST_ASSERT(kTest, !(LaneSet<1, 8>::runs<1>(1)));
+    CRUCIBLE_TEST_ASSERT(kTest, !(LaneSet<1, 16>::runs<3>(1)));
+    CRUCIBLE_TEST_ASSERT(kTest, !(LaneSet<2, 4>::runs<1>(1)));
+    CRUCIBLE_TEST_ASSERT(kTest, !Merge<8>::runs<1>(1));
+    CRUCIBLE_TEST_ASSERT(kTest, !LaneBlock<8>::runs<1>(1));
+    ::fixy::check::pass(kTest, "test_loop_room: all tests passed\n");
+    return 0;
+}

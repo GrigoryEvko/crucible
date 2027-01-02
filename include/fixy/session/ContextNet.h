@@ -31,7 +31,7 @@
 //   contexts of fixy/session/Projection.h.  The channels stand in the order
 //   of the sender, then in the order of the receiver, each in the order of
 //   the context.  The name of a channel is 'P to Q'.  Each channel has the
-//   capacity that the type Channel states (StatesChannelCapacity of
+//   capacity that the proof counts for the type Channel (counted_capacity_of of
 //   fixy/session/Subtype.h): the channel type of the transport, and never a
 //   number of the caller.
 //
@@ -872,7 +872,7 @@ enum class SystemNames : std::uint8_t {
 
 // The marked system of a context with no fault and with an action (the
 // system), with the names of the form.  Each channel has the capacity that
-// Channel states.  Complexity: O(C) for each action.
+// the proof counts for Channel.  Complexity: O(C) for each action.
 template <typename Context, typename Channel, SystemNames Names>
 [[nodiscard]] consteval auto marked_system_of_context_() noexcept {
     namespace cn = detail::context_net;
@@ -903,7 +903,7 @@ template <typename Context, typename Channel, SystemNames Names>
                 name = cn::name_of_channel_<anchor>(reading, reading.channels[net::ChannelId{place}]);
             }
             marked.channels[place] =
-                net::NetChannel{.name = name, .capacity = static_cast<std::uint32_t>(channel_capacity_v<Channel>)};
+                net::NetChannel{.name = name, .capacity = static_cast<std::uint32_t>(counted_capacity_of<Channel>())};
         }
         for (std::uint32_t place = 0; place < action_count; ++place) {
             cn::read_action const act = reading.actions[net::ActionId{place}];
@@ -928,7 +928,7 @@ inline constexpr bool is_context_live_v =
 
 // The marked system of a context with no fault and with an action (the
 // system), with the names of its roles.  Each channel has the capacity that
-// Channel states.  Complexity: O(C) for each action.
+// the proof counts for Channel.  Complexity: O(C) for each action.
 template <typename Context, typename Channel>
     requires StatesChannelCapacity<Channel>
 [[nodiscard]] consteval auto marked_system_of_context() noexcept {
@@ -937,7 +937,7 @@ template <typename Context, typename Channel>
 }
 
 // The verdict on the waits of a context on channels of the capacity that
-// Channel states: the refusal of its fault (the model of the check), the
+// the proof counts for Channel: the refusal of its fault (the model of the check), the
 // verdict of check_liveness on its marked system, or the admitted verdict
 // for a context with no action.  Complexity: the reading, and O(R + C + A).
 template <typename Context, typename Channel>

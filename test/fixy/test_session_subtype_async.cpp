@@ -4,6 +4,8 @@
 
 #include "session_subtype.h"
 
+#include <foundation/alloc/PlaceFacts.h>
+
 namespace test_session_subtype_types {
 
 // ── The asynchronous relation ────────────────────────────────────────
@@ -27,6 +29,22 @@ using Early2 = Send<PingReq, Send<PingReq, Recv<StopReq, Recv<StopReq, End>>>>;
 using Late2 = Recv<StopReq, Recv<StopReq, Send<PingReq, Send<PingReq, End>>>>;
 static_assert(!s::is_subtype_async_v<Early2, Late2, Slots<1>>, "two messages ahead need a buffer of two");
 static_assert(s::is_subtype_async_v<Early2, Late2, Slots<2>>);
+
+// A channel of four places, where one sender misses three of them: the check counts the one sure
+// place, and not the stated capacity.
+struct LateSlots {
+    using value_type = PingReq;
+    static constexpr std::size_t channel_capacity = 4;
+    [[nodiscard]] static consteval ::foundation::alloc::PlaceFacts place_facts() noexcept {
+        using ::foundation::core::ElementCount;
+        return ::foundation::alloc::PlaceFacts{.places = ElementCount{channel_capacity},
+                                               .when_full = ::foundation::alloc::FullAnswer::waits,
+                                               .missed_by_starter = ElementCount{std::size_t{3}}};
+    }
+};
+static_assert(s::channel_capacity_v<LateSlots> == 4 && s::counted_capacity_of<LateSlots>() == 1
+              && s::counted_capacity_of<Slots<3>>() == 3);
+static_assert(s::is_subtype_async_v<Early, Late, LateSlots> && !s::is_subtype_async_v<Early2, Late2, LateSlots>);
 
 // An orphan: the subtype sends a message the supertype never sends.
 static_assert(!s::is_subtype_async_v<Send<PingReq, End>, End, Slots<4>>);

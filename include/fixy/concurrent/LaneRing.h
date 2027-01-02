@@ -329,7 +329,7 @@ public:
     // The facts of the ring as a part that holds items (foundation/alloc/PlaceFacts.h).  A push of a
     // full lane leaves its item with the producer.  The consumer holds back the pops of each lane
     // before the publish of its tail.  The items of one lane end in their order, and the turn of the
-    // lanes orders the others.
+    // lanes orders the others.  A producer has one lane, so it misses the cells of the others.
     [[nodiscard]] static consteval ::foundation::alloc::PlaceFacts place_facts() noexcept {
         using ::foundation::alloc::SideCount;
         return ::foundation::alloc::PlaceFacts{
@@ -338,6 +338,7 @@ public:
             .order = ::foundation::alloc::EndOrder::first_in_first_out,
             .when_full = ::foundation::alloc::FullAnswer::refuses,
             .held_by_ender = ::foundation::core::ElementCount{(tail_interval - 1) * lane_count},
+            .missed_by_starter = ::foundation::core::ElementCount{channel_capacity - LaneCapacity + tail_interval - 1},
         };
     }
     static constexpr ::foundation::alloc::NoLoss no_loss = ::foundation::alloc::NoLoss::starter_keeps_content;

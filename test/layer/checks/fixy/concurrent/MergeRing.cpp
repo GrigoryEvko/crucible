@@ -109,7 +109,16 @@ static_assert(Ring::place_facts()
                   .places = ::foundation::core::ElementCount{std::size_t{32}},
                   .starters = ::foundation::alloc::SideCount::many,
                   .order = ::foundation::alloc::EndOrder::first_in_first_out,
-                  .held_by_ender = ::foundation::core::ElementCount{Ring::tail_interval - 1 + Ring::visit_bound}});
+                  .held_by_ender = ::foundation::core::ElementCount{Ring::tail_interval - 1 + Ring::visit_bound},
+                  .missed_by_starter = ::foundation::core::ElementCount{3 * 8 + Ring::tail_interval - 1}});
+// The sure room is the same for each count of lanes, so a ring of the mint states it with its type.
+static_assert(Ring::place_facts().sure_room().raw() == 8 - (Ring::tail_interval - 1)
+              && Ring::place_facts().sure_room().raw() == Ring::sure_room);
+static_assert(MintedRing::place_facts_of(LaneCount{1}).sure_room().raw() == MintedRing::sure_room
+              && MintedRing::place_facts_of(LaneCount{9}).sure_room().raw() == MintedRing::sure_room);
+static_assert(::foundation::alloc::StatesSureRoom<MintedRing>
+              && ::foundation::alloc::sure_room_or<MintedRing>(MintedRing::channel_capacity) == MintedRing::sure_room
+              && MintedRing::sure_room < MintedRing::channel_capacity);
 static_assert(MintedRing::place_facts_of(LaneCount{4}).places == Ring::place_facts().places);
 static_assert(MintedRing::place_facts_of(LaneCount{1}).starters == ::foundation::alloc::SideCount::one);
 

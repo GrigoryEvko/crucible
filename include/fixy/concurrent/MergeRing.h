@@ -374,10 +374,16 @@ public:
     // The most items that one visit in place lends (the room).
     static constexpr std::size_t visit_bound = SpscRing<T, lane_capacity, Owner>::visit_bound;
 
+    // The items that one producer always gets into the ring: its lane without the pops that the
+    // consumer defers.  It is the same for each count of lanes, so a ring whose constructor takes the
+    // count states it too.
+    static constexpr std::size_t sure_room = lane_capacity - (tail_interval - 1);
+
     // The facts of a ring of so many lanes as a part that holds items (foundation/alloc/
     // PlaceFacts.h).  A push of a full lane leaves its item with the producer.  The consumer holds
     // back the pops of a lane before the publish of its tail, and the items that a batch receive
-    // lends to its body.  The items of one lane end in their order.
+    // lends to its body.  The items of one lane end in their order.  A producer has one lane, so it
+    // misses the cells of the others.
     using place_size = LaneCount;
     [[nodiscard]] static constexpr ::foundation::alloc::PlaceFacts place_facts_of(LaneCount lanes) noexcept {
         using ::foundation::alloc::SideCount;
@@ -389,6 +395,7 @@ public:
             .order = ::foundation::alloc::EndOrder::first_in_first_out,
             .when_full = ::foundation::alloc::FullAnswer::refuses,
             .held_by_ender = ::foundation::core::ElementCount{::foundation::core::min(held, channel_capacity)},
+            .missed_by_starter = ::foundation::core::ElementCount{places - sure_room},
         };
     }
     // A ring whose constructor takes the count of its lanes states no facts of its type alone.

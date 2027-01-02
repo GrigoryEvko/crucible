@@ -86,7 +86,9 @@
 // The capacity of the check is a property of the channel, never a number
 // that the caller states.  Channel is the type of the channel end that
 // the session runs on, and its constant member `channel_capacity` states
-// how many messages the channel holds in one direction.  A check at a
+// how many messages the channel holds in one direction.  A channel that
+// states its facts as a part counts with its sure room, because a peer can
+// hold back the other places (counted_capacity_of).  A check at a
 // capacity that the channel does not have is not sound: a pair that holds
 // at capacity 4 can deadlock on a channel of capacity 1.  So the one
 // mint that admits an asynchronous pair, mint_forked_async_channel in
@@ -206,6 +208,7 @@
 #include <fixy/session/Refinement.h>
 #include <fixy/session/Registry.h>
 #include <foundation/algebra/lattices/ToleranceLattice.h>
+#include <foundation/alloc/PlaceFacts.h>
 #include <foundation/contracts/Armed.h>
 #include <foundation/core/BuildText.h>
 #include <foundation/core/Text.h>
@@ -1333,22 +1336,29 @@ concept StatesOneChannelCapacity = StatesChannelCapacity<ChannelA> && StatesChan
                                 && (static_cast<std::size_t>(std::remove_cvref_t<ChannelA>::channel_capacity)
                                     == static_cast<std::size_t>(std::remove_cvref_t<ChannelB>::channel_capacity));
 
-// True when Sub refines Super on a channel with the capacity that Channel
-// states: the synchronous relation holds, or the bounded check proves
-// each direction.  Each operand is its own constant evaluation, so each
-// direction has the full operation budget of the build, and an operand is
-// asked only when the operands before it leave the answer open.  No
+// The messages that a proof counts for a queue of the channel type: its sure room when it states
+// its facts as a part (foundation/alloc/PlaceFacts.h), and else the capacity that it states.  A peer
+// that waits for a message can hold back the other places.
+template <typename Channel>
+    requires StatesChannelCapacity<Channel>
+[[nodiscard]] consteval std::size_t counted_capacity_of() noexcept {
+    return ::foundation::alloc::sure_room_or<std::remove_cvref_t<Channel>>(
+        static_cast<std::size_t>(std::remove_cvref_t<Channel>::channel_capacity));
+}
+
+// True when Sub refines Super on a channel with the capacity that the proof
+// counts for Channel (counted_capacity_of): the synchronous relation holds, or the
+// bounded check proves each direction.  Each operand is its own constant
+// evaluation, so each direction has the full operation budget of the build, and an
+// operand is asked only when the operands before it leave the answer open.  No
 // template decides an operand, so no translation unit can specialize the
 // answer.
 template <typename Sub, typename Super, typename Channel>
-concept SubtypeAsync =
-    StatesChannelCapacity<Channel>
-    && (SubtypeSync<Sub, Super>
-        || (detail::async::bounded(^^Sub, ^^Super,
-                                   static_cast<std::size_t>(std::remove_cvref_t<Channel>::channel_capacity), true)
-            && detail::async::bounded(detail::dual_type_of(^^Super), detail::dual_type_of(^^Sub),
-                                      static_cast<std::size_t>(std::remove_cvref_t<Channel>::channel_capacity),
-                                      false)));
+concept SubtypeAsync = StatesChannelCapacity<Channel>
+                    && (SubtypeSync<Sub, Super>
+                        || (detail::async::bounded(^^Sub, ^^Super, counted_capacity_of<Channel>(), true)
+                            && detail::async::bounded(detail::dual_type_of(^^Super), detail::dual_type_of(^^Sub),
+                                                      counted_capacity_of<Channel>(), false)));
 
 // The value spellings read the gate, so they give its answer, and a
 // specialization of one of them changes only what its author reads.

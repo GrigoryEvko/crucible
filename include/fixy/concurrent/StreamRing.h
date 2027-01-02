@@ -398,13 +398,15 @@ public:
     // The facts of the ring as a part that holds items (foundation/alloc/PlaceFacts.h).  A push of a
     // full ring leaves its item with the producer.  While the bodies of a visit run, the consumer holds
     // back the items of the visit, and the single pops of one line that no publish showed before it
-    // (the lazy tail).
+    // (the lazy tail).  With no such body, a push succeeds while fewer than Capacity items wait (the
+    // room).
     [[nodiscard]] static consteval ::foundation::alloc::PlaceFacts place_facts() noexcept {
         return ::foundation::alloc::PlaceFacts{
             .places = ::foundation::core::ElementCount{most_items},
             .order = ::foundation::alloc::EndOrder::first_in_first_out,
             .when_full = ::foundation::alloc::FullAnswer::refuses,
             .held_by_ender = ::foundation::core::ElementCount{visit_bound + line_items},
+            .missed_by_starter = ::foundation::core::ElementCount{most_items - Capacity},
         };
     }
     static constexpr ::foundation::alloc::NoLoss no_loss = ::foundation::alloc::NoLoss::starter_keeps_content;

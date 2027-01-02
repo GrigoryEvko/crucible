@@ -16,6 +16,10 @@
 //   PartWithin<Part, Owner>
 //                        such a part, with the largest size that its owner states
 //   PartBound            the most contents of a part, and the most memory of it
+//   StatesSureRoom<Channel>
+//                        a channel that tells how many contents one starting thread always gets in
+//   sure_room_or<Channel>(stated)
+//                        the room that a proof of a wait counts for a channel
 //
 // Place
 //   A side starts a content in an empty place, and a side ends it.  The place is then
@@ -153,8 +157,18 @@ struct PlaceFacts final {
     // most ended places that the ending side did not give back.
     core::ElementCount held_by_starter{std::size_t{0}};
     core::ElementCount held_by_ender{std::size_t{0}};
+    // The most places that one starting thread misses at a time when no body of the ending side runs
+    // (the sure room): the places of the other starting threads, and the ended places that the
+    // ending side gives back only at a later call.
+    core::ElementCount missed_by_starter{std::size_t{0}};
     HandCount in_hand = HandCount::beside_places;
 
+    // The sure room: a start finds an empty place while fewer contents than this count wait for
+    // their end.  The ending side can hold back the other places while it waits for something else,
+    // so a proof that a wait ends counts the sure room, and never the places.
+    [[nodiscard]] constexpr core::ElementCount sure_room() const noexcept {
+        return core::ElementCount{core::strict_sub(places.raw(), missed_by_starter.raw())};
+    }
     [[nodiscard]] constexpr bool operator==(PlaceFacts const&) const noexcept = default;
 };
 
@@ -181,13 +195,13 @@ concept NamesItsLoss = requires {
 }
 
 // True for facts that can be true of the part: its places have a bound above zero, no side holds
-// back more than the part has, one thread starts a content, and a part whose start can lose a
-// content names the loss.
+// back more than the part has, a starting thread has a sure place, one thread starts a content, and a
+// part whose start can lose a content names the loss.
 template <class Part>
 [[nodiscard]] consteval bool can_be_true_of_(PlaceFacts const& facts) noexcept {
     return facts.places > core::ElementCount{std::size_t{0}} && facts.held_by_starter <= facts.places
-        && facts.held_by_ender <= facts.places && facts.starters != SideCount::each
-        && (!can_lose_(facts.when_full) || NamesItsLoss<Part>);
+        && facts.held_by_ender <= facts.places && facts.missed_by_starter < facts.places
+        && facts.starters != SideCount::each && (!can_lose_(facts.when_full) || NamesItsLoss<Part>);
 }
 
 // The content of a part whose mint takes its size: its value_type, or the element_type of an owner of
@@ -228,6 +242,27 @@ concept StatesPlaces = requires {
     { Part::place_facts() } noexcept -> std::same_as<PlaceFacts>;
     requires detail::can_be_true_of_<Part>(Part::place_facts());
 };
+
+// A channel that tells the sure room of one starting thread: by its facts, or by the constant
+// sure_room.  A channel whose mint takes its size has no facts of its type alone, but its sure room
+// can be the same for each size, as for a ring of lanes.
+template <class Channel>
+concept StatesSureRoom = StatesPlaces<Channel> || requires {
+    { Channel::sure_room } -> std::convertible_to<std::size_t>;
+};
+
+// The room that a proof of a wait counts for a channel: its sure room when the channel states its
+// facts or the constant sure_room, and else the capacity that the caller read from it.
+template <class Channel>
+[[nodiscard]] consteval std::size_t sure_room_or(std::size_t stated) noexcept {
+    if constexpr (StatesPlaces<Channel>) {
+        return Channel::place_facts().sure_room().raw();
+    } else if constexpr (StatesSureRoom<Channel>) {
+        return static_cast<std::size_t>(Channel::sure_room);
+    } else {
+        return stated;
+    }
+}
 
 // A part whose mint takes its size (the size of the mint).
 template <class Part>

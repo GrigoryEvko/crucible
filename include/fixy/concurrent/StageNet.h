@@ -69,6 +69,16 @@
 //   capacity above the range of a channel of the system reads as the top of
 //   the range, by the same rule.
 //
+//   A channel that states its sure room (StatesSureRoom of foundation/alloc/
+//   PlaceFacts.h) counts with this room and not with its whole capacity.  A channel
+//   that states a capacity alone counts whole, so its author answers for each place.
+//   A consumer of lanes or of a merge gives its places back some pops later, and it can
+//   wait for another channel in between.  A producer there holds one lane, and never
+//   the cells of the others.  So a proof with the whole capacity admits a loop that stops
+//   (test/fixy/test_loop_room.cpp).  Two things stay outside of the system: a wait
+//   inside the body of a visit, and contents that a process keeps in a variable of its
+//   own between two ends.
+//
 //   The edges of a well-formed graph run forward.  With a capacity of one
 //   message or more on each channel, each wait of a period then goes forward
 //   in the order of the stages, so the marked system is live.  A rendezvous
@@ -201,6 +211,7 @@
 
 #include <fixy/concurrent/HandleTraits.h>
 #include <fixy/concurrent/Pipeline.h>
+#include <foundation/alloc/PlaceFacts.h>
 #include <foundation/algebra/net/Net.h>
 #include <foundation/algebra/net/Priority.h>
 
@@ -316,14 +327,27 @@ template <class... Stages, class... Edges>
     return graph;
 }
 
-// The capacity of the channel of a handle (the marked system): the capacity
-// that it states, cut at the top of the range of a channel of a system, or
-// 0 for a handle that states none, which only a sink can be.
+// The channel of an end: the channel_type of a handle, or the end itself, which is then the
+// channel that SendsOn or ReceivesOn names.
+template <class End>
+struct channel_of_end {
+    using type = std::remove_cvref_t<End>;
+};
+template <NamesItsChannel End>
+struct channel_of_end<End> {
+    using type = handle_channel_t<End>;
+};
+
+// The capacity that the system counts for the channel of a handle (the marked
+// system): the sure room of a channel that states its facts, and else the capacity
+// that the handle states.  It is cut at the top of the range of a channel of a
+// system, and it is 0 for a handle that states none, which only a sink can be.
 template <class Handle>
 [[nodiscard]] consteval std::uint32_t capacity_of_handle_() noexcept {
     if constexpr (StatesHandleCapacity<Handle>) {
-        constexpr auto stated = static_cast<std::size_t>(Handle::channel_capacity);
-        return stated < 0xFFFFFFFFu ? static_cast<std::uint32_t>(stated) : 0xFFFFFFFFu;
+        constexpr std::size_t counted = ::foundation::alloc::sure_room_or<typename channel_of_end<Handle>::type>(
+            static_cast<std::size_t>(Handle::channel_capacity));
+        return counted < 0xFFFFFFFFu ? static_cast<std::uint32_t>(counted) : 0xFFFFFFFFu;
     } else {
         return 0;
     }

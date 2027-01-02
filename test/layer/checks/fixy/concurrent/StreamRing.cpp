@@ -112,7 +112,8 @@ static_assert(states_mark<Small::ConsumerPosition, ^^::foundation::core::loan_ke
 
 // The facts of the ring as a part that holds items.  It holds the items of one line past its
 // capacity.  A visit does not publish the single pops before it until its last body returned, so the
-// consumer holds back both.
+// consumer holds back both.  With no visit, the line past the capacity covers the single pops, so the
+// sure room is the capacity.
 template <class Ring>
 [[nodiscard]] consteval bool states_its_room() noexcept {
     using ::foundation::core::ElementCount;
@@ -121,7 +122,9 @@ template <class Ring>
         && Ring::place_facts()
                == ::foundation::alloc::PlaceFacts{.places = ElementCount{Ring::channel_capacity + Ring::line_items},
                                                   .order = ::foundation::alloc::EndOrder::first_in_first_out,
-                                                  .held_by_ender = ElementCount{held}};
+                                                  .held_by_ender = ElementCount{held},
+                                                  .missed_by_starter = ElementCount{Ring::line_items}}
+        && Ring::place_facts().sure_room().raw() == Ring::channel_capacity;
 }
 static_assert(states_its_room<Small>() && states_its_room<Large>() && states_its_room<Counted>());
 // In the smallest ring, the consumer holds back no more than the ring has (StatesPlaces).
