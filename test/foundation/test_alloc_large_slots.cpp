@@ -10,7 +10,6 @@
 //   - The rooms end one time.  Then each free slot is a part of a hole, and each later block has an exact place.
 //     A note of the time before the slot tells of no warm place then.
 //   - Granules with no frame that join a long warm hole stay granules with no frame.
-//   - Under a limit of the commits, the room of a slot is as long as its first block.
 //   - A random program with habits that change, moves of the pages of dying slots, refused calls, a pass and the end of the
 //     rooms: no two blocks share a granule, the old runs of a block cover each granule with a frame, and the count of the held
 //     granules agrees after each step.  With no block left, three passes take each frame.
@@ -67,13 +66,10 @@ void teach(TestRunnerCtx const& test, LargeSpace& space, std::uint32_t count, st
     CRUCIBLE_TEST_ASSERT(test, space.habit(count).emptiness() == emptiness);
 }
 
-// A space with long rooms and no block.
+// A space with no block.
 class SlotSpace final {
 public:
-    explicit SlotSpace(alloc::RoomLength rooms = alloc::RoomLength::of_each_block) noexcept {
-        space.start(GranuleRun{0, kFirst}, table_.place());
-        space.set_length_of_rooms(rooms);
-    }
+    SlotSpace() noexcept { space.start(GranuleRun{0, kFirst}, table_.place()); }
     SlotSpace(SlotSpace const&) = delete("the space holds the address of the table");
     SlotSpace& operator=(SlotSpace const&) = delete("the space holds the address of the table");
 
@@ -457,24 +453,11 @@ void wrong_count_finds_no_block(TestRunnerCtx const& test) {
     pass(test, "  wrong_count_finds_no_block: PASSED\n");
 }
 
-void limited_room_has_the_length_of_its_block(TestRunnerCtx const& test) {
-    SlotSpace held{alloc::RoomLength::of_first_block};
-    LargeSpace& space = held.space;
-    teach(test, space, 256, alloc::kEmptiest);
-    GranuleRun const first = take_granules(space, 256);
-    GranuleRun const second = take_granules(space, 300);
-    CRUCIBLE_TEST_ASSERT(test, second.first == first.end() && space.top() == second.end());
-    space.give(first);
-    CRUCIBLE_TEST_ASSERT(test, take_granules(space, 257).first == second.end());
-    CRUCIBLE_TEST_ASSERT(test, take_granules(space, 256) == first);
-    pass(test, "  limited_room_has_the_length_of_its_block: PASSED\n");
-}
-
 // A program with random blocks.  Each granule that it wrote has a frame, until a call takes it.
 class RandomProgram final {
 public:
     // The first program leaves the blocks of most octaves empty, because full blocks in exact places keep their habit.
-    RandomProgram(std::uint64_t seed, alloc::RoomLength rooms) noexcept : draws_{seed}, held_space_{rooms} {
+    explicit RandomProgram(std::uint64_t seed) noexcept : draws_{seed} {
         for (core::Index<kOctaves> const octave : core::IndexRange<kOctaves>{})
             emptiness_.set(octave, draws_.next_word() % (alloc::kEmptiest + 2));
         steps_of_habit_ = std::uint32_t{64} << draws_.next_word() % 5;
@@ -717,9 +700,7 @@ void random_programs_keep_their_frames(TestRunnerCtx const& test) {
         bool const is_short = seed > kPrograms;
         std::uint32_t const end_of_rooms = is_short ? 60 + seed % 300 : kSteps / 2;
         std::uint32_t const steps = is_short ? end_of_rooms + kStepsBehindTheRooms : kSteps;
-        bool const has_short_rooms = !is_short && seed % 4 == 3;
-        RandomProgram program{seed,
-                              has_short_rooms ? alloc::RoomLength::of_first_block : alloc::RoomLength::of_each_block};
+        RandomProgram program{seed};
         for (std::uint32_t step = 0; step < steps; ++step) {
             if (!is_short && seed % 4 == 2 && step == end_of_rooms) program.end_rooms(test);
             std::uint32_t const drops_before = program.drops();
@@ -752,7 +733,6 @@ int main() {
     note_of_a_slot_tells_of_no_warm_place(test);
     granules_with_no_frame_stay_so_beside_a_warm_hole(test);
     wrong_count_finds_no_block(test);
-    limited_room_has_the_length_of_its_block(test);
     random_programs_keep_their_frames(test);
     pass(test, "test_alloc_large_slots: PASSED\n");
     return 0;

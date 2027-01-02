@@ -38,10 +38,12 @@
 //   At last the block stands past the last block of its space, and when that space is full, past the last one of the
 //   next space.
 //   A take gives no block, and the address 0, for less than kFewestGranules granules, for more than 1 GiB, on a node past
-//   the ones with spaces, in a program that fills each space of its node, and when the kernel refuses the memory.  A
-//   process that starts with a limit of its address space gets no reservation.  With vm.overcommit_memory=2, it gets the
-//   reservation, whose closed bytes count as no commit, and the kernel can refuse to open a piece of it.  The caller
-//   then asks the span source (foundation/alloc/AmbientBlock.h).
+//   the ones with spaces, in a program that fills each space of its node, and when the kernel refuses the memory.  The
+//   caller then asks the span source (foundation/alloc/AmbientBlock.h).
+//   A process with a limit of its address space or of its data gets no spaces at its first large take, and with
+//   vm.overcommit_memory=2 no process gets them.  Each open granule counts under such a limit, also a free one with no
+//   frame, and only a span gives its bytes back with its map.  A process can also set a limit after its first large block.
+//   Its free granules count then, and the kernel can refuse to open more of them.
 //
 // Address space
 //   The first large take reserves the address space of the spaces at once, and all of it is closed.  The kernel counts no
@@ -105,7 +107,8 @@
 //   Each move can add two mappings to the process, so a process makes at most kMostPageMoves of them.  A refusal ends them
 //   for the process, and the chunk then gets its pages by page faults.  The door of the move refuses each one under a limit
 //   of the address space or of the data and with vm.overcommit_memory=2, because the kernel could end the map of the chunk
-//   there and give no new one (Reservation::move_pages_from).  The first move and each kMovesOfLook-th one read that mode of the host.
+//   there and give no new one (Reservation::move_pages_from).  The start of the spaces reads that mode of the host, and each
+//   kMovesOfLook-th move reads it again.
 //
 // Fork
 //   A child has the spaces and their blocks.  A space whose turn a thread of the parent had at the fork serves no take of

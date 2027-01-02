@@ -112,9 +112,9 @@
 //   program wrote (written).  So a granule of a slot has no bit.
 //   A pass of the purge marks each free slot.  A slot that is free at the next pass too becomes a hole with its whole room,
 //   and its frames go away as the ones of each hole.
-//   A limit of all commits counts the granules of the rooms.  Under such a limit, a room is as long as its first block.
 //   When the kernel opens no more granules, the rooms end: each free slot becomes a hole, and each later block has an exact
-//   place (end_rooms).
+//   place (end_rooms).  A limit that the process sets after its first large block counts the granules of the rooms too, and
+//   this gives them back to the blocks.
 //
 // Frames
 //   Two sets of bits tell the granules with a frame (framed) and the ones that were free at the last pass of the purge
@@ -237,16 +237,6 @@ enum class RunState : std::uint16_t {
     returned = 3,
     // A free place that keeps its start (the slots).
     slot = 4,
-};
-
-// The room of a slot (the slots).
-enum class RoomLength : std::uint8_t {
-    unknown,
-    // Each block fits into nearly each slot.  The granules behind a block have no frame, but a limit of the commits counts
-    // them.
-    of_each_block,
-    // The room of the first block alone, for a process with such a limit.
-    of_first_block,
 };
 
 // What a run tells about the frames of its granules (the frames).  Two joined runs have the facts that both of them have.
@@ -612,8 +602,7 @@ public:
             std::uint32_t const left = limit_ - top();
             if (count > left) return TopPlace{};
             // The first three quarters of the space are for whole rooms.
-            bool const has_room = left > kSpaceGranules / 4 && left > room_
-                               && length_of_rooms_.load_acquire() == RoomLength::of_each_block;
+            bool const has_room = left > kSpaceGranules / 4 && left > room_;
             return TopPlace{GranuleRun{top(), has_room ? ::foundation::core::max(count, room_) : count}, count};
         }
         RunRecord const& last = run_(run_(RunSlot::end).below);
@@ -965,9 +954,6 @@ public:
             ::foundation::core::min(kept, own.written_part(run.count)));
         if (!is_in_slot) block.frames |= RunFrames::kStartsSlot;
     }
-    // The length of the rooms, which is unknown until the first habit of emptier blocks.  Any thread calls these.
-    [[nodiscard]] RoomLength length_of_rooms() const noexcept { return length_of_rooms_.load_acquire(); }
-    void set_length_of_rooms(RoomLength length) noexcept { length_of_rooms_.store_release(length); }
     // True after a take asked for a slot, until the rooms end.  For the thread with the turn.
     [[nodiscard]] bool has_rooms() const noexcept { return room_ != 0 && !are_rooms_ended_.load_acquire(); }
     // Makes a hole of each free slot with its whole room, and gives each later block an exact place.  A limit of all commits
@@ -1792,7 +1778,6 @@ private:
     // The granules of the room of the next slot, and true after the kernel refused to open one.
     std::uint32_t room_ = 0;
     ::foundation::core::Atomic<bool> are_rooms_ended_{false};
-    ::foundation::core::Atomic<RoomLength> length_of_rooms_{RoomLength::unknown};
 };
 
 }  // namespace foundation::alloc

@@ -227,6 +227,12 @@ bool LargeBlocks::open_range_() noexcept {
         if (seen == kOpen) return true;
         if (seen == kRefused) return false;
     }
+    // A limit of the data or of all commits counts each open granule, also a free one that lost its frame.  Free blocks would
+    // then take the bytes of a longer block, and a span gives its bytes back with its map.  So such a process gets spans.
+    if (os::read_process_commit() != os::HostCommit::has_no_limit) {
+        close_();
+        return false;
+    }
     // A fork after the fill left a filled holder.
     if (!reservation_.is_filled()) {
         core::Result<os::Reservation, os::Errno> reserved =
@@ -246,7 +252,8 @@ bool LargeBlocks::open_range_() noexcept {
     node_way_.store_release(static_cast<std::uint32_t>(way));
     std::uint32_t const node = os::read_cpu_node(way);
     first_node_.store_release(node < kNodesWithSpaces ? node : 0U);
-    moves_left_.store_release(kMostPageMoves);
+    // The first move needs the look of this function too, so it takes that one.
+    moves_left_.store_release(kMostPageMoves - 1);
     // The caller takes from the first space next.
     spaces_[0].touch();
     state_.store_release(kOpen);
@@ -271,17 +278,10 @@ void LargeBlocks::ask_before_take_(LargeSpace& space, std::uint32_t count) noexc
 
 void LargeBlocks::ask_habit_(LargeSpace& space, GranuleRun run) noexcept {
     os::Reservation& range = *reservation_.get();
-    HabitAnswer const answer = space.habit(run.count).ask([&range, run](std::uint32_t place) noexcept {
+    space.note_answer(run.count, space.habit(run.count).ask([&range, run](std::uint32_t place) noexcept {
         std::uint64_t const granule = run.first + granule_of_place(place, run.count);
         return range.holds_frame(committed_part(range, granule * kGranuleBytes, kGranuleBytes));
-    });
-    if (!answer.habit.fills_blocks() && space.length_of_rooms() == RoomLength::unknown) {
-        bool const has_no_limit = os::read_process_commit() == os::HostCommit::has_no_limit;
-        space.set_length_of_rooms(has_no_limit ? RoomLength::of_each_block : RoomLength::of_first_block);
-        // The first move needs the same look, so it takes this one.
-        if (has_no_limit) static_cast<void>(moves_left_.cas_acq_rel(kMostPageMoves, kMostPageMoves - 1).is_ok());
-    }
-    space.note_answer(run.count, answer);
+    }));
 }
 
 bool LargeBlocks::drop_frames_(LargeSpace& space, GranuleRun run, GranuleRun due) noexcept {
@@ -392,11 +392,10 @@ bool LargeBlocks::open_more_(std::uint32_t index, std::uint32_t end) noexcept {
     std::uint32_t const pieces = (wanted + (kPieceGranules - 1)) / kPieceGranules;
     std::uint32_t const to = first + core::min(pieces * kPieceGranules, kSpaceGranules - kTableGranules);
     // A slot asks for its whole room.  The addresses behind it cost nothing, so one call opens the next rooms too.  With a
-    // limit of all commits the kernel can refuse that, and the call for the one room comes then.
+    // limit that came after the first block the kernel can refuse that, and the call for the one room comes then.
     std::uint32_t const more =
         first + core::min(to - first + kRoomsOfGrowth * (end - space.top()), kSpaceGranules - kTableGranules);
-    bool const has_long_rooms = space.has_rooms() && space.length_of_rooms() == RoomLength::of_each_block;
-    if (has_long_rooms && open_granules_(index, from, more)) {
+    if (space.has_rooms() && open_granules_(index, from, more)) {
         space.raise_open_end(more);
         return true;
     }
