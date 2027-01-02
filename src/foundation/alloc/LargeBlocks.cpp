@@ -253,60 +253,13 @@ void LargeBlocks::ask_about_last_(LargeSpace& space, std::uint32_t count) noexce
 
 void LargeBlocks::ask_habit_(LargeSpace& space, GranuleRun run) noexcept {
     os::Reservation& range = *reservation_.get();
-    // The places of a block that a question can be about, from its second granule up to three quarters.
-    auto const is_written = [&range, run](std::uint32_t place) noexcept {
-        std::uint32_t const count = run.count;
-        // Programs write round parts such as a half, so the question stands an eighth of the part behind it.
-        std::uint32_t const part = place == 5 ? count - count / 4 : count >> (5 - place);
-        std::uint32_t const granule = place == 0 ? 1 : part + part / 8;
-        return range.holds_frame(committed_part(range, (run.first + granule) * kGranuleBytes, 4096));
-    };
-    auto const search = [&is_written]() noexcept {
-        std::uint32_t low = 0;
-        for (std::uint32_t high = LargeSpace::kEmptiest; low < high;) {
-            std::uint32_t const middle = (low + high) / 2;
-            if (is_written(middle))
-                low = middle + 1;
-            else
-                high = middle;
-        }
-        return LargeSpace::kEmptiest - low;
-    };
-    std::uint32_t const habit = space.habit(run.count);
-    std::uint32_t const empty = habit & LargeSpace::kEmptyBits;
-    std::uint32_t const written = LargeSpace::kEmptiest - empty;
-    std::uint32_t const answers = habit / LargeSpace::kOneAnswer % (LargeSpace::kMostAnswers + 1);
-    auto const keep = [&space, run](std::uint32_t emptiness, std::uint32_t count, std::uint32_t marks,
-                                    std::uint32_t wait) noexcept {
-        space.set_habit(run.count, emptiness | count * LargeSpace::kOneAnswer | marks, wait);
-    };
-    // Each answer that agrees doubles the wait.
-    std::uint32_t const longer = core::min(empty == 0 ? LargeSpace::kMostWaitOfFull : LargeSpace::kMostWait,
-                                           2 * (habit / LargeSpace::kOneWait) + 7);
-    // The first answers: the fullest block of them gives the habit.
-    if ((habit & LargeSpace::kIsKnown) == 0) {
-        std::uint32_t const seen = search();
-        std::uint32_t const fullest = answers == 0 ? seen : core::min(empty, seen);
-        // No block is fuller than a full one, so that answer is the last one.
-        if (fullest == 0) return keep(0, 0, LargeSpace::kIsKnown, LargeSpace::kMostWait);
-        bool const is_last = answers + 1 == LargeSpace::kFirstAnswers;
-        return keep(fullest, is_last ? 0 : answers + 1, is_last ? LargeSpace::kIsKnown : 0U, 0);
-    }
-    // A fuller block changes the habit at once.  An emptier one only does with a run of kMostAnswers such answers, because
-    // the frames of full blocks in slots cost much more than the page faults of empty blocks at exact places.
-    bool const asks_below =
-        written == LargeSpace::kEmptiest || answers != 0 || (written != 0 && (habit & LargeSpace::kAskedBelow) == 0);
-    std::uint32_t const marks = LargeSpace::kIsKnown | (asks_below ? LargeSpace::kAskedBelow : 0U);
-    if (!asks_below) {
-        if (is_written(written)) {
-            space.ask_each_octave();
-            return keep(search(), 0, marks, 7);
-        }
-        return keep(empty, 0, marks, longer);
-    }
-    if (is_written(written - 1)) return keep(empty, 0, marks, longer);
-    if (answers + 1 < LargeSpace::kMostAnswers) return keep(empty, answers + 1, marks, 3);
-    keep(search(), 0, marks, 7);
+    HabitAnswer const answer = space.habit(run.count).ask([&range, run](std::uint32_t place) noexcept {
+        std::uint64_t const granule = run.first + granule_of_place(place, run.count);
+        return range.holds_frame(committed_part(range, granule * kGranuleBytes, 4096));
+    });
+    // A program changes as a whole, so the other octaves ask at their next give.
+    if (answer.is_fuller) space.ask_each_octave();
+    space.set_habit(run.count, answer.habit);
 }
 
 bool LargeBlocks::start_space_(std::uint32_t index, std::uint32_t count) noexcept {

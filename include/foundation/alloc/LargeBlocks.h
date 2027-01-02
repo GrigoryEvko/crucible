@@ -270,7 +270,7 @@ private:
                                  ::foundation::core::ByteCount bytes) noexcept {
         // The next owner can have the bytes right after the give, so the poison comes before it.
         ::foundation::os::poison_bytes(bytes_at_(static_cast<std::uint64_t>(first)), run.count * kGranuleBytes);
-        if (space.is_ask_due(run.count)) [[unlikely]] {
+        if (space.habit(run.count).is_question_due()) [[unlikely]] {
             if (space.holds_block(run) && space.tells_its_own_frames(run)) ask_habit_(space, run);
         }
         if (!space.try_give(run, own)) [[unlikely]]
@@ -301,7 +301,7 @@ private:
     // A block for a thread on the node of the group.
     template <class Old>
     [[nodiscard]] CRUCIBLE_INLINE AddressWord take_on_(std::uint32_t group, std::uint32_t count, Old old) noexcept {
-        if (spaces_[group * kSpacesOfNode].has_no_habit(count)) [[unlikely]]
+        if (!spaces_[group * kSpacesOfNode].habit(count).is_known()) [[unlikely]]
             ask_about_last_(spaces_[group * kSpacesOfNode], count);
         ShortTake const taken = spaces_[group * kSpacesOfNode].take_short(count, own_mark_());
         if (taken.end != ShortEnd::owned) [[unlikely]]
@@ -344,7 +344,7 @@ private:
         NewBlock const block = space.note_frames(static_cast<FreePlace&&>(found.place), old);
         space.end_turn();
         // The next take asks about this block.  Each of its granules had no frame before, so its frames are its own.
-        if (block.fresh == count && space.has_no_habit(count)) [[unlikely]]
+        if (block.fresh == count && !space.habit(count).is_known()) [[unlikely]]
             static_cast<void>(space.swap_sample(block.run));
         // The note can start the memory helper, so it comes after the turn.
         if (block.fresh != 0)

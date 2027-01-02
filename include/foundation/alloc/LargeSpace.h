@@ -126,6 +126,7 @@
 #include <foundation/ByteSeal.h>
 #include <foundation/Linear.h>
 #include <foundation/Platform.h>
+#include <foundation/alloc/BlockHabit.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Bits.h>
@@ -818,14 +819,15 @@ public:
     };
     [[nodiscard]] Census census() const noexcept;
 
-    // The habit of the program for the blocks of one power of two (the slots).  Any thread calls these.
-    static constexpr std::uint32_t kEmptiest = 6;
+    // The habit of the program for the blocks of one power of two (the slots, foundation/alloc/BlockHabit.h).  Any thread
+    // calls these.
     [[nodiscard]] CRUCIBLE_INLINE static std::uint32_t octave_of(std::uint32_t count) noexcept {
         return ::foundation::core::wrapping_narrow<std::uint32_t>(::foundation::core::bit_width(count)) - 6;
     }
-    [[nodiscard]] CRUCIBLE_INLINE bool is_ask_due(std::uint32_t count) const noexcept {
-        return (habits_[octave_of(count)].load_acquire() & kLeftBits) == 0;
+    [[nodiscard]] CRUCIBLE_INLINE BlockHabit habit(std::uint32_t count) const noexcept {
+        return habits_[octave_of(count)].load_acquire();
     }
+    void set_habit(std::uint32_t count, BlockHabit habit) noexcept { habits_[octave_of(count)].store_release(habit); }
     // True when the frames behind the written part of the block can only come from this block.  A slot keeps the frames of
     // its earlier blocks, and they would look like writes of a shorter one.  The owner of the live block calls it.
     [[nodiscard]] bool tells_its_own_frames(GranuleRun run) const noexcept {
@@ -838,54 +840,27 @@ public:
         RunRecord const& block = run_(entry_of_(first).load_acquire());
         return (block.frames & RunFrames::kInSlot) != 0 ? block.written : 0;
     }
-    [[nodiscard]] std::uint32_t habit(std::uint32_t count) const noexcept {
-        return habits_[octave_of(count)].load_acquire();
-    }
     // True after a take asked for a slot.
     [[nodiscard]] bool has_rooms() const noexcept { return room_ != 0; }
     // True when a slot can have frames for the exact cut.  For the thread with the turn.
     [[nodiscard]] bool has_full_slots() const noexcept { return has_full_slots_; }
-    // True until kFirstAnswers answers came for the blocks of the octave.
-    [[nodiscard]] CRUCIBLE_INLINE bool has_no_habit(std::uint32_t count) const noexcept {
-        return (habits_[octave_of(count)].load_acquire() & kIsKnown) == 0;
-    }
     // Keeps the block of a take for the question of the next one, and gives the block of the take before it, or none.
     [[nodiscard]] GranuleRun swap_sample(GranuleRun run) noexcept {
         ::foundation::core::Atomic<std::uint64_t>& sample = samples_[octave_of(run.count)];
         return __builtin_bit_cast(GranuleRun, sample.exchange_acq_rel(__builtin_bit_cast(std::uint64_t, run)));
     }
-    // The wait counts gives of the octave, up to kMostWait.
-    void set_habit(std::uint32_t count, std::uint32_t habit, std::uint32_t wait) noexcept {
-        habits_[octave_of(count)].store_release(habit | wait * kOneLeft | wait * kOneWait);
-    }
     // Lets the next give of each octave ask, because a program changes as a whole.
     void ask_each_octave() noexcept {
-        for (::foundation::core::Atomic<std::uint32_t>& habit : habits_)
-            habit.store_release(habit.load_acquire() & ~kLeftBits);
+        for (::foundation::core::Atomic<BlockHabit>& habit : habits_)
+            habit.store_release(habit.load_acquire().with_question_due());
     }
-    // The bits of a habit: how empty the blocks stay, from 0 for more than three quarters written up to kEmptiest for one
-    // granule, the side of the last question, and the mark of an answer.
-    static constexpr std::uint32_t kEmptyBits = 7;
-    static constexpr std::uint32_t kOneAnswer = 8;
-    static constexpr std::uint32_t kMostAnswers = 7;
-    static constexpr std::uint32_t kFirstAnswers = 4;
-    static constexpr std::uint32_t kAskedBelow = 64;
-    static constexpr std::uint32_t kIsKnown = 128;
-    // The gives until the next question, and the wait that the last question set.
-    static constexpr std::uint32_t kOneLeft = 256;
-    static constexpr std::uint32_t kLeftBits = 4095 * kOneLeft;
-    static constexpr std::uint32_t kOneWait = 4096 * kOneLeft;
-    // Fewer than one give in a hundred asks, so the questions do not reach the p99 of a give.  With full blocks the exact
-    // cut is right, and it stays good for a program whose blocks get emptier.  So a question can come much later there.
-    static constexpr std::uint32_t kMostWait = 127;
-    static constexpr std::uint32_t kMostWaitOfFull = 4095;
 
 private:
     static constexpr std::uint32_t kListCount = 256;
     // The slots: the lists by their written granules, and the slots that a take looks at.
     static constexpr std::uint32_t kSlotListCount = 128;
     static constexpr std::uint32_t kLooksForSlot = 8;
-    static constexpr int kLeastRoomBits = 12;
+    static constexpr int kLeastRoomBits = 11;
     static constexpr std::uint32_t kOctaves = 10;
     using SlotListIndex = ::foundation::core::Index<kSlotListCount>;
     static constexpr std::uint32_t kListWords = kListCount / 64;
@@ -1073,19 +1048,15 @@ private:
 
     // True for the exact cut.  While the habit is unknown, the blocks get exact places too.
     [[nodiscard]] CRUCIBLE_INLINE bool fills_its_blocks_(std::uint32_t count) const noexcept {
-        return (habits_[octave_of(count)].load_acquire() & kEmptyBits) == 0;
+        return habit(count).fills_blocks();
     }
     // The granules that the program writes into a block of the count, by its habit.
     [[nodiscard]] std::uint16_t written_part_(std::uint32_t count) const noexcept {
-        std::uint32_t const empty = habits_[octave_of(count)].load_acquire() & kEmptyBits;
-        std::uint32_t part = count;
-        if (empty == 1) part = count - count / 4;
-        if (empty >= 2) part = count >> (empty - 1);
-        if (empty == kEmptiest) part = 1;
-        return ::foundation::core::wrapping_narrow<std::uint16_t>(::foundation::core::max(part, std::uint32_t{1}));
+        return ::foundation::core::wrapping_narrow<std::uint16_t>(habit(count).written_part(count));
     }
-    // The room of a slot is a power of two that holds the longest block of these octaves, and at least 256 MiB.  So a
-    // space has rooms for thousands of slots, and nearly each slot has the room for each block.
+    // The room of a slot is a power of two that holds the longest block of these octaves, and at least 128 MiB.  So nearly
+    // each slot has the room for each block.  A room costs parts of pages: 16 bytes of the table of the space for 2 MiB, and
+    // a page of the page tables for 1 GiB.  So it is not longer than that.
     CRUCIBLE_INLINE void note_room_(std::uint32_t count) noexcept {
         if (count > room_) [[unlikely]]
             room_ =
@@ -1138,7 +1109,7 @@ private:
     }
     // Makes a slot of a given block.  It joins no hole, so the next block starts at the same page.  The take of a block in a
     // slot wrote its facts already (start_in_slot_, note_frames).
-    CRUCIBLE_INLINE void give_slot_(RunSlot slot, GranuleRun run, std::uint32_t habit) noexcept {
+    CRUCIBLE_INLINE void give_slot_(RunSlot slot, GranuleRun run, BlockHabit habit) noexcept {
         RunRecord& block = run_(slot);
         if ((block.frames & RunFrames::kInSlot) != 0) [[likely]] {
             block.run.count = static_cast<std::uint32_t>(block.before);
@@ -1146,7 +1117,7 @@ private:
             block.list = ::foundation::core::wrapping_narrow<std::uint16_t>(run.count);
             block.written = written_part_(run.count);
         }
-        if ((habit & kEmptyBits) == 0) [[unlikely]]
+        if (habit.fills_blocks()) [[unlikely]]
             return split_slot_(slot);
         has_full_slots_ = true;
         link_slot_(slot);
@@ -1410,18 +1381,17 @@ private:
     }
     // Each granule of a block has a frame and is not aged, so its hole starts warm.
     CRUCIBLE_INLINE void give_(RunSlot slot, GranuleRun run) noexcept {
-        ::foundation::core::Atomic<std::uint32_t>& own = habits_[octave_of(run.count)];
-        std::uint32_t const habit = own.load_acquire();
-        if ((habit & kLeftBits) != 0) [[likely]]
-            own.store_release(habit - kOneLeft);
-        if (((run_(slot).frames & RunFrames::kInSlot) | (habit & kEmptyBits)) != 0) [[unlikely]]
+        ::foundation::core::Atomic<BlockHabit>& own = habits_[octave_of(run.count)];
+        BlockHabit const habit = own.load_acquire();
+        if (!habit.is_question_due()) [[likely]]
+            own.store_release(habit.after_give());
+        if (((run_(slot).frames & RunFrames::kInSlot) | habit.emptiness()) != 0) [[unlikely]]
             return give_slot_(slot, run, habit);
         note_(run, free_run_(slot, run, run_(slot).frames | RunFrames::kWarm));
     }
     void put_back_(RunSlot slot) noexcept {
         RunRecord const& place = run_(slot);
-        if ((place.frames & RunFrames::kInSlot) != 0)
-            return give_slot_(slot, place.run, habits_[octave_of(place.run.count)].load_acquire());
+        if ((place.frames & RunFrames::kInSlot) != 0) return give_slot_(slot, place.run, habit(place.run.count));
         static_cast<void>(free_run_(slot, place.run, place.frames));
     }
     [[gnu::noinline]] void push_(RunSlot slot) noexcept {
@@ -1579,7 +1549,7 @@ private:
     ::foundation::core::FixedArray<RunSlot, kListCount> heads_{};
     ::foundation::core::FixedList<GranuleRun, kRunsOfCall> in_call_{};
     // The habits of the program, one for each power of two (the slots).
-    ::foundation::core::Atomic<std::uint32_t> habits_[kOctaves]{};
+    ::foundation::core::Atomic<BlockHabit> habits_[kOctaves]{};
     // The last block of each octave while its habit is unknown.
     ::foundation::core::Atomic<std::uint64_t> samples_[kOctaves]{};
     ::foundation::core::FixedArray<RunSlot, kSlotListCount> slot_heads_{};

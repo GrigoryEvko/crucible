@@ -4976,6 +4976,9 @@ crucible_test_reads_emulator(test_alloc_span_purge)
 foundation_test(test_alloc_address_blocks)
 target_link_libraries(test_alloc_address_blocks PRIVATE fixy)
 crucible_test_reads_emulator(test_alloc_address_blocks)
+# The habit of a program for its large blocks: the written part, the answers that change it and the waits.
+foundation_test(test_alloc_block_habit)
+target_link_libraries(test_alloc_block_habit PRIVATE fixy)
 # A space of the large blocks beside a model of it: each place, each frame bit, the notes, the pass of the
 # purge and a full space.
 foundation_test(test_alloc_large_space)
