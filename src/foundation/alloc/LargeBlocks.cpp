@@ -273,7 +273,7 @@ void LargeBlocks::ask_habit_(LargeSpace& space, GranuleRun run) noexcept {
     os::Reservation& range = *reservation_.get();
     HabitAnswer const answer = space.habit(run.count).ask([&range, run](std::uint32_t place) noexcept {
         std::uint64_t const granule = run.first + granule_of_place(place, run.count);
-        return range.holds_frame(committed_part(range, granule * kGranuleBytes, 4096));
+        return range.holds_frame(committed_part(range, granule * kGranuleBytes, kGranuleBytes));
     });
     if (!answer.habit.fills_blocks() && space.length_of_rooms() == RoomLength::unknown) {
         bool const has_no_limit = os::read_process_commit() == os::HostCommit::has_no_limit;
@@ -311,7 +311,7 @@ std::uint32_t LargeBlocks::move_to_end_(LargeSpace& space, GranuleRun due) noexc
     std::uint32_t middle = due.count - 1;
     for (std::uint32_t end = due.count; count < end; middle = count + (end - count) / 2) {
         std::uint64_t const page = std::uint64_t{due.first + middle} * kGranuleBytes;
-        if (range.holds_frame(committed_part(range, page, 4096))) {
+        if (range.holds_frame(committed_part(range, page, kGranuleBytes))) {
             count = middle + 1;
         } else {
             end = middle;

@@ -1640,6 +1640,12 @@ void test_page_tells_its_frame(::fixy::TestRunnerCtx const& test) {
     write_each_page(memory.bytes_of(page_at(1)), 0x31);
     CRUCIBLE_TEST_ASSERT(test, !memory.holds_frame(page_at(0)) && memory.holds_frame(page_at(1)));
     CRUCIBLE_TEST_ASSERT(test, !memory.holds_frame(page_at(2)));
+    // The answer for a longer range is the one of its first page.
+    auto const from_page = [&memory, &whole](std::size_t number) noexcept {
+        return memory.part_of(whole, start_at(number * host_page_bytes()), ByteCount{2 * host_page_bytes()})
+            .expect("two pages are a part");
+    };
+    CRUCIBLE_TEST_ASSERT(test, !memory.holds_frame(from_page(0)) && memory.holds_frame(from_page(1)));
     CRUCIBLE_TEST_ASSERT(test, memory.decommit(page_at(1), os::PurgeKind::dont_need).is_ok());
     CRUCIBLE_TEST_ASSERT(test, !memory.holds_frame(page_at(1)));
     ::fixy::check::pass(test, "a page tells its frame after a write, and no frame before it and after a decommit\n");

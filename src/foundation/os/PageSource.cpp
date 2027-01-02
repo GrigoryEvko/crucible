@@ -480,10 +480,10 @@ core::Result<CommittedRange, Errno> Reservation::commit(ReservedRange const& ran
     return detail::PageSourceDoor::committed(range);
 }
 
-bool Reservation::holds_frame(CommittedRange const& page) const noexcept {
+bool Reservation::holds_frame(CommittedRange const& range) const noexcept {
     std::uint8_t state = 0;
     bool const is_told =
-        unit_of(raw_syscall(key_of<Syscall::mincore>(), first_of_(page), page_bytes_, static_cast<void*>(&state)))
+        unit_of(raw_syscall(key_of<Syscall::mincore>(), first_of_(range), page_bytes_, static_cast<void*>(&state)))
             .is_ok();
     return is_told && (state & 1U) != 0;
 }
