@@ -189,9 +189,12 @@ class [[nodiscard]] ChunkQueue final {
     std::uint64_t first_ = 0;
     std::uint64_t end_ = 0;
 
-    // The place of a row in its chunk.
+    // The place of a row in its chunk.  The low bits come in a statement of their own.  With the mask of Index
+    // alone, GCC 16 folds the mask and the conversion to 32 bits into one, and a loop over the rows then adds a
+    // second number beside its position.  The second mask costs nothing.
     [[nodiscard]] CRUCIBLE_INLINE static constexpr Index<N> place_of_(std::uint64_t position) noexcept {
-        return Index<N>::mask(position);
+        std::uint64_t const low = position & (N - 1);
+        return Index<N>::mask(low);
     }
 
     // The end of the process at a held row with no chunk, which no door of the
