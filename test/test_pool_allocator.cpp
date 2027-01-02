@@ -7,6 +7,7 @@
 #include <fixy/os/ThreadTasks.h>
 #include <foundation/algebra/lattices/AffinityLattice.h>
 #include <foundation/alloc/LargeBlocks.h>
+#include <foundation/alloc/Spans.h>
 #include <foundation/effects/Effect.h>
 #include "foundation/limited_child.h"
 #include "plan_rig.h"
