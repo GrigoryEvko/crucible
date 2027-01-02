@@ -7,8 +7,8 @@ of vessel_api.h at each create.  The checks:
     record     the record has the version and the size of its layout, and the
                defaults with an empty environment: the reports FAILURES, the
                memory helper AUTOMATIC, the period 0 of each event, no directory, and
-               tensors in the memory of PyTorch.  Only CRUCIBLE_TENSOR_MEMORY=1
-               gives the memory of Crucible
+               tensors in the memory of Crucible.  Only CRUCIBLE_TENSOR_MEMORY=0
+               gives the memory of PyTorch
     reports    CRUCIBLE_PERF_VERBOSE that starts with 1 gives EACH_STEP, else
                CRUCIBLE_PERF_QUIET that starts with 1 gives NONE
     helper     CRUCIBLE_MEMORY_HELPER that starts with 0 gives OFF, one that
@@ -72,9 +72,9 @@ def check_record(problems: list[str]) -> None:
     check(problems, record.pad0 == 0, "the pad word is zero")
     check(problems, record.memory_helper == MemoryHelper.AUTOMATIC,
           "an empty environment gives the memory helper AUTOMATIC")
-    check(problems, record.tensor_memory == TensorMemory.OF_PYTORCH, "an empty environment keeps the memory of PyTorch")
+    check(problems, record.tensor_memory == TensorMemory.OF_CRUCIBLE, "an empty environment gives the memory of Crucible")
     for value, wanted in (("1", TensorMemory.OF_CRUCIBLE), ("0", TensorMemory.OF_PYTORCH),
-                          ("", TensorMemory.OF_PYTORCH), ("yes", TensorMemory.OF_PYTORCH)):
+                          ("", TensorMemory.OF_CRUCIBLE), ("yes", TensorMemory.OF_CRUCIBLE)):
         given = configuration_of({"CRUCIBLE_TENSOR_MEMORY": value}).tensor_memory
         check(problems, given == wanted, f"CRUCIBLE_TENSOR_MEMORY={value!r} gives {wanted.name}")
     check(problems, record.perf_reports == PerfReports.FAILURES, "an empty environment gives the reports FAILURES")

@@ -7,8 +7,9 @@
 //                     (CrucibleConfiguration.tensor_memory of vessel_api.h)
 //
 // Switch
-//   The switch is off by default, and a process with the switch off keeps the allocator of PyTorch and pays nothing.  With
-//   the switch on, each CPU tensor after the first session takes a block of the heap (foundation/core/ForeignBlock.h).
+//   The switch is on by default: each CPU tensor after the first session takes a block of the heap
+//   (foundation/core/ForeignBlock.h).  With CRUCIBLE_TENSOR_MEMORY=0, the process keeps the allocator of PyTorch and pays
+//   nothing.
 //   No code of Crucible replaces malloc, and no memory of a device changes.
 //   The heap stays for the life of the process, with the highest priority of PyTorch.  So PyTorch ignores a later
 //   SetCPUAllocator of another library with a lower priority, and it tells nobody.  An allocator with a priority of more

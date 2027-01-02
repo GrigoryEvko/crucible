@@ -650,8 +650,8 @@ def perf_reports_of(environment: Mapping[str, str]) -> PerfReports:
 
 
 def tensor_memory_of(environment: Mapping[str, str]) -> TensorMemory:
-    """Return who gives the memory of the CPU tensors: Crucible for CRUCIBLE_TENSOR_MEMORY=1, else PyTorch."""
-    return TensorMemory.OF_CRUCIBLE if environment.get(TENSOR_MEMORY_VARIABLE) == "1" else TensorMemory.OF_PYTORCH
+    """Return who gives the memory of the CPU tensors: PyTorch for CRUCIBLE_TENSOR_MEMORY=0, else Crucible."""
+    return TensorMemory.OF_PYTORCH if environment.get(TENSOR_MEMORY_VARIABLE) == "0" else TensorMemory.OF_CRUCIBLE
 
 
 def memory_helper_of(environment: Mapping[str, str]) -> MemoryHelper:

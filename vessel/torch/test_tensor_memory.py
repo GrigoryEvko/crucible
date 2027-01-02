@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""The heap of Crucible gives the memory of the CPU tensors of PyTorch, when the switch is on (tensor_memory.h).
+"""The heap of Crucible gives the memory of the CPU tensors of PyTorch, except with the switch off (tensor_memory.h).
 
 Each case runs in a child of its own, because the first session of a process decides for the whole process.  A block of
 the heap of more than 2 MiB starts at a whole count of 64 KiB (foundation/alloc/LargeBlocks.h).  The C library maps
 each block of more than 1 MiB on its own here, and such a block starts 64 bytes after the start of a page.  So a case
 tells the two apart by the address.
 
-    off         with no variable, and with a value that is not 1, each tensor keeps the memory of PyTorch
+    preset      with no variable, and with a value that is not 0, a tensor comes from the heap
+    off         with the value 0, each tensor keeps the memory of PyTorch
     outlives    a tensor of before the session, one of the session and one of after it keep their values, and each one
                 ends after the session.  A tensor of after the session comes from the heap too
     first       the first session decides: a later session with another value changes nothing, and the first such session
@@ -57,7 +58,8 @@ torch.set_num_interop_threads(1)
 from crucible_native import CrucibleNative
 
 LARGE = 3 << 20
-os.environ.pop("CRUCIBLE_TENSOR_MEMORY", None)
+# Each case starts with the switch off.
+os.environ["CRUCIBLE_TENSOR_MEMORY"] = "0"
 # M_MMAP_THRESHOLD of malloc.h.  A set threshold does not move, so the C library keeps no freed block of this size.
 assert ctypes.CDLL(None).mallopt(-3, 1 << 20) == 1
 
@@ -94,12 +96,17 @@ def open_and_count_reports():
     return count_reports_of(open_one)
 """
 
+PRESET = PRELUDE + """
+del os.environ["CRUCIBLE_TENSOR_MEMORY"]
+assert open_and_count_reports() == 0 and is_of_the_heap(make_large(1))
+os.environ["CRUCIBLE_TENSOR_MEMORY"] = "yes"
+assert open_and_count_reports() == 0 and is_of_the_heap(make_large(1))
+print("a process with no variable has the switch on")
+"""
+
 OFF = PRELUDE + """
-for value in (None, "0", "yes"):
-    if value is not None:
-        os.environ["CRUCIBLE_TENSOR_MEMORY"] = value
-    with CrucibleNative():
-        assert not is_of_the_heap(make_large(1)), value
+with CrucibleNative():
+    assert not is_of_the_heap(make_large(1))
 assert not is_of_the_heap(make_large(1))
 print("each tensor keeps the memory of PyTorch")
 """
@@ -409,6 +416,7 @@ print("the digest is", digest.hexdigest())
 """
 
 CASES = (
+    ("preset", PRESET, ("a process with no variable has the switch on",)),
     ("off", OFF, ("each tensor keeps the memory of PyTorch",)),
     ("outlives", OUTLIVES, ("each tensor keeps its values and ends",)),
     ("first", FIRST, ("a later session changes nothing and tells it",)),

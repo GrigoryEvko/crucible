@@ -132,9 +132,9 @@ CRUCIBLE_COLD static void report_difference(bool has_heap) noexcept {
     }
     ::fixy::report(
         ::fixy::Sink::Err,
-        "crucible: CRUCIBLE_TENSOR_MEMORY=1 has no effect, and the CPU tensors keep the memory of their "
-        "allocator.  The first session of the process asked for no heap, or another library set an allocator "
-        "of a higher priority.  Set the variable before the first session, and set no other allocator.\n");
+        "crucible: the CPU tensors do not get their memory from the heap of Crucible.  The first session of the "
+        "process asked for the memory of PyTorch, or another library set an allocator of a higher priority.  Set no "
+        "other allocator, or set CRUCIBLE_TENSOR_MEMORY=0 before the first session to keep the memory of PyTorch.\n");
 }
 
 }  // namespace crucible::vessel::tensor_memory

@@ -174,7 +174,7 @@ def check_reused_address() -> list[str]:
 def main() -> int:
     """Run each check and report."""
     # The address of REUSED_ELEMENTS comes back only from the malloc of the C library, so the tensors stay there.
-    os.environ.pop(TENSOR_MEMORY_VARIABLE, None)
+    os.environ[TENSOR_MEMORY_VARIABLE] = "0"
     problems = check_mlp() + check_reused_address()
     for line in problems:
         print(f"  FAIL: {line}")
