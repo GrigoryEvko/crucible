@@ -85,16 +85,26 @@ template <class T>
     }
 }
 
+// The outputs of the scalar model, which depend on no count of lanes.
+template <class T>
+[[nodiscard]] Matrix<T> model_of(Matrix<T> const& left, Matrix<T> const& right) noexcept {
+    Matrix<T> model = make_matrix<T>(MatrixShape{left.shape.rows, right.shape.columns}, Layout::RowMajor, 0);
+    ::crucible::test::edit_matrix(model, [&left, &right](std::size_t row, std::size_t column, T& value) noexcept {
+        value = ::crucible::test::model_product(left, right, row, column);
+    });
+    return model;
+}
+
 // True when each output of out has the bits of the model, and each slot of
 // the array outside the matrix keeps its NaN.
 template <class T>
-[[nodiscard]] bool has_model_bits(Matrix<T> const& out, Matrix<T> const& left, Matrix<T> const& right) noexcept {
+[[nodiscard]] bool has_model_bits(Matrix<T> const& out, Matrix<T> const& model) noexcept {
     std::size_t matrix_slots = 0;
     for (std::size_t row = 0; row < out.shape.rows; ++row) {
         for (std::size_t column = 0; column < out.shape.columns; ++column) {
             ++matrix_slots;
-            T const expected = ::crucible::test::model_product(left, right, row, column);
-            if (::crucible::test::bits_of_float(out.at(row, column)) != ::crucible::test::bits_of_float(expected)) {
+            if (::crucible::test::bits_of_float(out.at(row, column))
+                != ::crucible::test::bits_of_float(model.at(row, column))) {
                 return false;
             }
         }
@@ -145,11 +155,12 @@ template <class T>
     ::crucible::test::fill_matrix(left, stream, spread);
     ::crucible::test::fill_matrix(right, stream, spread);
     Layout const out_layout = draw_layout(stream);
+    Matrix<T> const model = model_of(left, right);
     std::size_t differ = 0;
     for (LaneCount const lanes : kLaneCounts) {
         Matrix<T> out = make_matrix<T>(MatrixShape{rows, columns}, out_layout, 1);
         CRUCIBLE_TEST_ASSERT(kTest, multiply_into(out, left.view(), right.view(), lanes).is_ok());
-        CRUCIBLE_TEST_ASSERT(kTest, has_model_bits(out, left, right));
+        CRUCIBLE_TEST_ASSERT(kTest, has_model_bits(out, model));
         if (lanes == LaneCount::Native) differ = count_left_folds_that_differ(out, left, right);
     }
     return differ;
