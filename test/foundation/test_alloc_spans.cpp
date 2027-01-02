@@ -66,6 +66,7 @@
 
 #include "../door_keys.h"
 #include "../filtered_call.h"
+#include "../test_part.h"
 #include "filled_run.h"
 #include "limited_child.h"
 #include "smaps_record.h"
@@ -807,8 +808,10 @@ void full_registry_refuses_with_no_bump(TestRunnerCtx const& test) {
 
 }  // namespace
 
-int main() {
-    TestRunnerCtx const test{::foundation::effects::testing::test()};
+namespace {
+
+// The cases of one thread.
+void test_cases(TestRunnerCtx const& test) {
     full_registry_refuses_with_no_bump(test);
     each_class_is_aligned_and_zero(test);
     fresh_spans_in_a_row_start_apart(test);
@@ -829,10 +832,19 @@ int main() {
     huge_take_writes_only_the_named_bytes(test);
     huge_take_writes_only_fresh_units(test);
     tag_refuses_a_stale_head(test);
-    threads_map_the_ranges_of_each_other(test);
-    threads_share_one_stack(test);
     stacked_span_is_poisoned(test);
     mint_takes_from_the_process(test);
+}
+
+}  // namespace
+
+int main() {
+    TestRunnerCtx const test{::foundation::effects::testing::test()};
+    ::crucible::test::TestPart part{};
+    if (part.runs("cases")) test_cases(test);
+    if (part.runs("maps")) threads_map_the_ranges_of_each_other(test);
+    if (part.runs("stack")) threads_share_one_stack(test);
+    part.expect_some();
     pass(test, "test_alloc_spans: PASSED\n");
     return 0;
 }

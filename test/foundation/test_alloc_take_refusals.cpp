@@ -122,6 +122,7 @@
 #include <foundation/effects/Effect.h>
 
 #include "../filtered_call.h"
+#include "../test_part.h"
 #include "filled_run.h"
 #include "limited_child.h"
 
@@ -2065,13 +2066,10 @@ void second_request_after_a_refusal_reads_zero(TestRunnerCtx const& test) {
 // it, so no request of a limited child fails there.
 constexpr bool kIsUnderEmulator = CRUCIBLE_TEST_UNDER_EMULATOR != 0;
 
-int main() {
-    TestRunnerCtx const test{::foundation::effects::testing::test()};
-    // The mint of an owner takes an identity, whose first take on a thread
-    // claims the slot of the thread and registers a fork hook of the slots.
-    // The claim here gives each child that row, so a child counts only the
-    // rows of the allocator.
-    static_cast<void>(::foundation::current_thread_slot());
+namespace {
+
+// The refusals of a first take, and the cases under a limit of the address space.
+void test_limits(TestRunnerCtx const& test) {
     first_take_of_a_slot(test);
     first_take_of_a_span(test);
     if (kIsUnderEmulator) {
@@ -2100,6 +2098,10 @@ int main() {
         child_of_a_fork_takes_the_turn(test);
         gives_during_the_loop_do_not_hold_a_take(test);
     }
+}
+
+// The takes beside a flip or a step of the purge.
+void test_flips(TestRunnerCtx const& test) {
     take_waits_for_the_end_of_a_flip(test);
     stopped_flip_delays_for_the_stated_time(test);
     child_of_a_fork_waits_for_no_flip(test);
@@ -2108,12 +2110,32 @@ int main() {
     refused_part_counts_each_byte_as_old(test);
     take_passes_over_the_chunks_of_a_step(test);
     child_takes_the_chunks_of_a_stopped_step(test);
+}
+
+// The takes of some threads at the same time, and a full table of the heaps.
+void test_threads(TestRunnerCtx const& test) {
     takes_beside_a_purger_claim_few_chunks(test);
     unmaps_meet_takes_and_gives(test);
     second_request_after_a_refusal_reads_zero(test);
     full_heap_table(test);
     release_beside_a_full_heap_table(test);
     threads_share_a_refused_start(test);
+}
+
+}  // namespace
+
+int main() {
+    TestRunnerCtx const test{::foundation::effects::testing::test()};
+    // The mint of an owner takes an identity, whose first take on a thread
+    // claims the slot of the thread and registers a fork hook of the slots.
+    // The claim here gives each child that row, so a child counts only the
+    // rows of the allocator.
+    static_cast<void>(::foundation::current_thread_slot());
+    ::crucible::test::TestPart part{};
+    if (part.runs("limits")) test_limits(test);
+    if (part.runs("flips")) test_flips(test);
+    if (part.runs("threads")) test_threads(test);
+    part.expect_some();
     pass(test, "test_alloc_take_refusals: PASSED\n");
     return 0;
 }

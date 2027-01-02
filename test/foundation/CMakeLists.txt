@@ -4952,12 +4952,12 @@ foundation_neg_compile_test(neg_span_voucher_from_word
 # against a stale head, eight threads on one stack, the poison of a stacked
 # span, and the mint of the source of the process.  The fixtures: a NodeSpan
 # does not copy, and a temporary NodeSpan gives no view.
-foundation_test(test_alloc_spans)
+foundation_test(test_alloc_spans PARTS cases maps stack)
 target_link_libraries(test_alloc_spans PRIVATE fixy)
 # The purge of the free spans: the pages after two flips, the parts of a long span, a
 # refused decommit, a refused take, and four threads beside a purger.  The tsan preset
 # runs it with no suppression.
-foundation_test(test_alloc_span_purge)
+foundation_test(test_alloc_span_purge PARTS large_spans small_spans cases)
 target_link_libraries(test_alloc_span_purge PRIVATE fixy)
 crucible_test_reads_emulator(test_alloc_span_purge)
 # The blocks that go back by their address alone: each class, the spans, the blocks of another thread
@@ -5064,11 +5064,7 @@ if(CRUCIBLE_SAN_COMPILE_FLAGS)
   target_compile_options(test_alloc_take_refusals PRIVATE ${CRUCIBLE_SAN_COMPILE_FLAGS})
   target_link_options(test_alloc_take_refusals PRIVATE ${CRUCIBLE_SAN_LINK_FLAGS})
 endif()
-add_test(NAME test_alloc_take_refusals COMMAND test_alloc_take_refusals)
-set_tests_properties(test_alloc_take_refusals PROPERTIES LABELS "foundation")
-if(CRUCIBLE_TSAN)
-  set_tests_properties(test_alloc_take_refusals PROPERTIES ENVIRONMENT "TSAN_OPTIONS=halt_on_error=1")
-endif()
+crucible_register_test(test_alloc_take_refusals "foundation" limits flips threads)
 # A link that holds the library foundation and a body of the other arm fails
 # with a duplicate symbol (test/shape/check_heap_door_link.py).  The test reads
 # the link commands of Ninja, so another generator registers no test.

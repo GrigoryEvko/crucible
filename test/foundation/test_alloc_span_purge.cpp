@@ -55,6 +55,7 @@
 #include <utility>
 
 #include "../filtered_call.h"
+#include "../test_part.h"
 #include "filled_run.h"
 #include "limited_child.h"
 #include "smaps_record.h"
@@ -573,11 +574,10 @@ void takes_and_gives_meet_the_purger(TestRunnerCtx const& test, TakerSpans const
 // ignores it.
 constexpr bool kIsUnderEmulator = CRUCIBLE_TEST_UNDER_EMULATOR != 0;
 
-int main() {
-    TestRunnerCtx const test{::foundation::effects::testing::test()};
-    // The cases with threads come first, so their children start with no memory of the other cases.
-    takes_and_gives_meet_the_purger(test, kLargeSpans);
-    takes_and_gives_meet_the_purger(test, kSmallSpans);
+namespace {
+
+// The cases of one thread.
+void test_cases(TestRunnerCtx const& test) {
     idle_span_loses_its_pages_after_two_flips(test);
     huge_take_gives_a_purged_span_its_first_units(test);
     used_span_keeps_its_pages(test);
@@ -591,6 +591,18 @@ int main() {
         refused_take_finds_the_aged_spans(test);
         refused_map_of_the_heads_moves_no_span(test);
     }
+}
+
+}  // namespace
+
+int main() {
+    TestRunnerCtx const test{::foundation::effects::testing::test()};
+    ::crucible::test::TestPart part{};
+    // The cases with threads come first, so their children start with no memory of the other cases.
+    if (part.runs("large_spans")) takes_and_gives_meet_the_purger(test, kLargeSpans);
+    if (part.runs("small_spans")) takes_and_gives_meet_the_purger(test, kSmallSpans);
+    if (part.runs("cases")) test_cases(test);
+    part.expect_some();
     pass(test, "test_alloc_span_purge: PASSED\n");
     return 0;
 }
