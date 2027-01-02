@@ -101,6 +101,8 @@ These notes apply to a new host:
 - The preset `no-bpf` is the build for a host with no libbpf or no BPF compiler. It does not need the second compiler of step 3.
 - These packages are optional. With `ccache`, a second build compiles only what changed, also in a different work tree. With `valgrind` and `valgrind-devel`, the build adds the constant-time tests.
 - The PyTorch Vessel is a different build. The preset `vessel` needs the wheel of the patched PyTorch 2.16.0 in the virtual environment `.venv-torch-216` of the source root. The wheel carries the two patches of `patches/`. The base, the product library and their tests do not need PyTorch.
+- The tests `lowering_probe` and `lowering_probe_self_test` need the cross compiler of aarch64. Without it, they fail, and the message gives the command that builds it.
+- In a container of Docker, give the options `--security-opt seccomp=unconfined --security-opt systempaths=unconfined`. Without them, the filter of Docker refuses system calls that approximately 70 tests use. The library itself also runs with the filter.
 - `cmake` and `ctest` are sufficient for a build and a test run. The `loop` commands of `utils/bin` add a slot pool and the landing gate for a host that many jobs share.
 
 ## Recommended settings

@@ -198,7 +198,13 @@ jobs:
     name: build+test ${{ matrix.arch }} / ${{ matrix.preset }}${{ matrix.part != 'all' && format(' / {0}', matrix.part) || '' }}
     needs: [guards, patched-gcc]
     runs-on: ${{ matrix.runner }}
-    container: fedora:44
+    # The filter of Docker refuses calls that the tests make and read back:
+    # io_uring, move_pages, process_madvise, and personality for the order
+    # tests.  Docker also hides files of /proc that the host reads need.  The
+    # two options remove both, and they give the container no more capability.
+    container:
+      image: fedora:44
+      options: --security-opt seccomp=unconfined --security-opt systempaths=unconfined
     # aarch64 is non-blocking while the arm legs prove out. The
     # foundation::simd facade (include/foundation/Simd.h) lowers through
     # [[gnu::vector_size]] builtins, not the __SSE2__-gated <simd> of
@@ -389,12 +395,15 @@ jobs:
       # Skipped for the analyzer preset (build-time -fanalyzer findings are its coverage).
       # The test launcher holds the kind test of the rules step-memory and step-cost for each test
       # (cmake/TestLauncher.cmake), and the fixture driver holds them for each fixture.
+      # The two tests lowering_probe need the cross compiler of aarch64.  No job builds it, and the
+      # landing gate runs them.
       - name: Test
         if: ${{ matrix.run_tests }}
         run: >
           ctest --preset ${{ matrix.preset }} -j ${{ matrix.jobs }}
           ${{ matrix.part == 'fixtures' && '-R ^neg_' || '' }}
-          ${{ matrix.part == 'programs' && '-E ^neg_' || '' }}
+          ${{ matrix.part == 'programs' && '-E "^neg_|^lowering_probe"' || '' }}
+          ${{ matrix.part == 'all' && '-E ^lowering_probe' || '' }}
 
       # The ledger of the rule quarantine counts the findings of each file,
       # kind and entity, and the rule artifact-symbols holds the imports of
@@ -636,7 +645,10 @@ jobs:
     name: fuzz (property smoke, x86_64)
     needs: [guards, patched-gcc]
     runs-on: ubuntu-24.04
-    container: fedora:44
+    # The options of the build job, because this job runs tests too.
+    container:
+      image: fedora:44
+      options: --security-opt seccomp=unconfined --security-opt systempaths=unconfined
     env:
       CRUCIBLE_CXX: /opt/crucible-gcc/usr/bin/g++-16p
       CRUCIBLE_GCC16_BPF_PREFIX: /opt/crucible-gcc/bpf
