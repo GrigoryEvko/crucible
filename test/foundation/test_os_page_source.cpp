@@ -753,6 +753,38 @@ void test_advice_gives_the_policy_of_huge_pages(::fixy::TestRunnerCtx const& tes
     ::fixy::check::pass(test, "the advice for huge pages gives a range on one node the policy of huge pages\n");
 }
 
+// take_huge_units writes one zero into each unit of its range and into no byte past it.  Then the range
+// has the advice and the policy of base pages again, so no later fault of it waits for a compaction.  Each
+// byte of the range still reads zero.
+void test_huge_units_get_their_first_page(::fixy::TestRunnerCtx const& test) {
+    os::Placement const node_zero = os::Placement::on_node(os::NumaNodeId::constant<0>());
+    os::Reservation reservation = reserve_or_end(ByteCount{3 * kHugePageBytes.raw()}, os::ReserveAlignment::huge_page);
+    os::CommittedRange const whole = commit_whole(reservation);
+    auto const has_page_at = [&reservation, &whole](ByteCount start) noexcept {
+        os::CommittedRange const unit = reservation.part_of(whole, os::RangeStart{start}, kHugePageBytes)
+                                            .expect("the reservation holds three units");
+        return reservation.node_of_first_page(unit).is_ok();
+    };
+    os::CommittedRange const asked =
+        reservation.part_of(whole, os::RangeStart{ByteCount{std::size_t{0}}}, ByteCount{2 * kHugePageBytes.raw()})
+            .expect("the reservation holds three units");
+    bool const has_policies = reservation.bind(whole.reserved(), node_zero) == node_zero
+                           && policy_kind_of(test, reservation.bytes_of(whole)).is_some();
+    os::Placement const placed = reservation.take_huge_units(test.cap().block, asked, node_zero);
+    CRUCIBLE_TEST_ASSERT(test, has_page_at(ByteCount{std::size_t{0}}) && has_page_at(kHugePageBytes));
+    CRUCIBLE_TEST_ASSERT(test, !has_page_at(ByteCount{2 * kHugePageBytes.raw()}));
+    CRUCIBLE_TEST_ASSERT(test, ::crucible::test::advice_of_mapping(test, reservation.address_of(asked.reserved()))
+                                   == ::crucible::test::MappingAdvice::no_huge);
+    if (has_policies) {
+        CRUCIBLE_TEST_ASSERT(test, placed == node_zero);
+        CRUCIBLE_TEST_ASSERT(test,
+                             policy_kind_of(test, reservation.bytes_of(asked)) == ::fixy::some(kind_for_base_pages()));
+    }
+    for (std::uint8_t const byte : reservation.bytes_of(asked))
+        CRUCIBLE_TEST_ASSERT(test, byte == 0);
+    ::fixy::check::pass(test, "each unit of a range gets its first page, and the range then takes base pages\n");
+}
+
 // On a host with two nodes, a bind to node 1 before the first touch sends each
 // page to node 1.  The kernel gives a page to another node when node 1 gives
 // none, and it counts that page in numa_foreign of node 1.  The free
@@ -1994,6 +2026,7 @@ int main() {
     test_first_page_verdict(test);
     test_bind_of_one_node_keeps_to_it(test);
     test_advice_gives_the_policy_of_huge_pages(test);
+    test_huge_units_get_their_first_page(test);
     test_bind_places_the_pages(test);
     test_current_node(test);
     test_node_of_a_run(test);

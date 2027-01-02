@@ -73,6 +73,11 @@
 //                          MADV_HUGEPAGE, after mbind with MPOL_PREFERRED for one
 //                          node (the policy of one node)
 //   advise_no_huge(range)  MADV_NOHUGEPAGE
+//   take_base_pages(range, placement)
+//                          advise_no_huge, and then bind
+//   take_huge_units(block, range, placement)
+//                          advise_huge, one write for each unit of 2 MiB, and then
+//                          take_base_pages
 //   advise_wipe_on_fork(range)
 //                          MADV_WIPEONFORK: a child of fork() reads the range
 //                          as zeros.  map_wipe_on_fork_region gives an owner
@@ -182,7 +187,7 @@
 //     advise_huge  MPOL_PREFERRED, for huge pages.  When the node has no free huge page, the
 //                  range gets base pages and no huge page of another node
 //   The last of the two calls decides for the pages that get a frame later.  An owner that wants
-//   base pages after the huge ones calls advise_no_huge and bind again, as book_span does.
+//   huge pages and then base pages calls take_huge_units, which gives the two policies in order.
 //
 // Offers
 //   An offered page keeps its frame until the kernel needs memory.  So an owner that uses the page
@@ -886,6 +891,28 @@ public:
     // takes a huge page or enters compaction.
     [[nodiscard]] HugePageAdvice advise_no_huge(ReservedRange const& range) noexcept;
 
+    // Lets each later fault of the range take a page of the base size near the
+    // placement: MADV_NOHUGEPAGE, and then bind.  No such fault compacts, and
+    // khugepaged does not collapse the range.  Gives the placement that the range
+    // got.
+    [[nodiscard]] Placement take_base_pages(ReservedRange const& range, Placement placement) noexcept;
+
+    // Takes a huge page for each unit of 2 MiB of the range, where the node has a
+    // free one, and lets each later fault take a page of the base size
+    // (take_base_pages).  The door writes one zero into each unit under the advice
+    // for huge pages, so the caller gives a range whose bytes read zero.  A unit
+    // with no free huge page gets one page of the base size there, and only that
+    // page can lie on another node (the policy of one node).
+    //
+    // The fault of a unit can run compaction and reclaim on the calling thread,
+    // so the door takes the tag Block.  A kernel before 6.10 holds the mmap lock of
+    // the process for reading in each of these faults.  A host whose base page is
+    // larger than 4 KiB gets no advice, because a unit is no huge page there.  A
+    // range that is not whole units at an address of a unit ends the process.
+    // Complexity: one write for each unit, and at most four calls.
+    [[nodiscard]] Placement take_huge_units(core::Block block, CommittedRange const& range,
+                                            Placement placement) noexcept;
+
     // Asks the kernel to give a child of fork() zero pages for the range
     // (MADV_WIPEONFORK, Linux 4.14).  The error is the error of the kernel,
     // such as einval for a range that is no private anonymous mapping.
@@ -1218,7 +1245,7 @@ public:
 // Books a span of units whole 2 MiB units at the alignment of a unit, with
 // huge pages where the host gives them (the spans):
 //   1. reserve the span, bind it to the placement, and commit it
-//   2. advise MADV_HUGEPAGE, and write one byte of each unit, so each fault
+//   2. take_huge_units: advise MADV_HUGEPAGE, and write one byte of each unit, so each fault
 //      takes a huge page under the lock of the mapping of the span alone, and
 //      its compaction runs on the calling thread and holds no lock of another
 //      thread.  The booking takes the proof of that lock (BookingFloor), and

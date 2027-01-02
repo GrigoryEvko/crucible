@@ -869,7 +869,23 @@ void store_zero_each(core::View<std::uint8_t> span, std::size_t step) noexcept {
 
 }  // namespace
 
-// A refused advice is no error: the span then holds pages of the base size.
+Placement Reservation::take_huge_units(core::Block, CommittedRange const& range, Placement placement) noexcept {
+    bool const is_whole_units = word_of(first_of_(range)) % core::kHugePageBytes.raw() == 0
+                             && range.size().raw() % core::kHugePageBytes.raw() == 0;
+    CRUCIBLE_FATAL_INVARIANT(is_whole_units);
+    bool const is_unit_one_huge_page = page_bytes_ == kHugeUnitPageBytes;
+    // A refused advice is no error: the units then hold pages of the base size.
+    if (is_unit_one_huge_page && advise_huge(range.reserved(), placement) == HugePageAdvice::advised) {
+        store_zero_each(bytes_of(range), core::kHugePageBytes.raw());
+    }
+    return take_base_pages(range.reserved(), placement);
+}
+
+Placement Reservation::take_base_pages(ReservedRange const& range, Placement placement) noexcept {
+    static_cast<void>(advise_no_huge(range));
+    return bind(range, placement);
+}
+
 // The booking fills the span with stores and not with MADV_POPULATE_WRITE.  A
 // populate holds the mmap lock of the process for reading until its last page,
 // so each thread that maps or unmaps waits for the whole populate.  A store
@@ -883,16 +899,9 @@ core::Result<BookedSpan, Errno> book_span(BookingKey, core::Alloc, core::IO io, 
     ReservedRange const whole = reservation.whole();
     CRUCIBLE_TRY(range, reservation.commit(whole));
     bool const is_huge_arm = booking_arm_of(reservation.page_size(), floor.fault()) == BookingArm::huge_units;
-    core::View<std::uint8_t> const span = reservation.bytes_of(range);
-    if (is_huge_arm && reservation.advise_huge(whole, placement) == HugePageAdvice::advised) {
-        store_zero_each(span, core::kHugePageBytes.raw());
-    }
-    // Each store of a base page comes after this advice, so no store compacts
-    // and khugepaged does not collapse the span, also where the host gave no
-    // huge page advice.  The bind after it gives the base pages their policy.
-    static_cast<void>(reservation.advise_no_huge(whole));
-    Placement const placed = reservation.bind(whole, placement);
-    store_zero_each(span, reservation.page_size().raw());
+    Placement const placed = is_huge_arm ? reservation.take_huge_units(block, range, placement)
+                                         : reservation.take_base_pages(whole, placement);
+    store_zero_each(reservation.bytes_of(range), reservation.page_size().raw());
     core::Result<SpanCensus, Errno> census = reservation.census(io, block, roots, range, floor.census());
     return detail::PageSourceDoor::booked(std::move(reservation), range, placed, std::move(census));
 }
