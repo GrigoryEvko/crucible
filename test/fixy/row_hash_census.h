@@ -2589,6 +2589,8 @@ inline constexpr StatedZero kZeros[] = {
     {^^::fixy::concurrent::StageGraphCheck,
      "the record of the check of a stage graph: a constant evaluation computes it, it is the argument of the concept "
      "that a refusal prints, and it is never a value in a signature"},
+    {^^::fixy::concurrent::LoopCell,
+     "a cell of a loop that is no channel: the door of the loop reads it at compile time, and it is never a value"},
     {^^::fixy::concurrent::SendsOn,
      "an end of a process of a loop: the door of the loop reads it at compile time, and it is never a value"},
     {^^::fixy::concurrent::ReceivesOn,

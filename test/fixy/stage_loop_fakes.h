@@ -35,6 +35,7 @@ struct EdgeConsumer {
     using channel_type = EdgeChannel<Edge>;
     static constexpr std::size_t per_call_working_set = 64;
     static constexpr std::size_t channel_capacity = 8;
+    static constexpr std::size_t sure_room = channel_capacity;
     [[nodiscard]] ::fixy::Option<int> try_pop() noexcept { return {}; }
 };
 
@@ -43,6 +44,7 @@ struct EdgeProducer {
     using channel_type = EdgeChannel<Edge>;
     static constexpr std::size_t per_call_working_set = 64;
     static constexpr std::size_t channel_capacity = 8;
+    static constexpr std::size_t sure_room = channel_capacity;
     [[nodiscard]] bool try_push(int const&) noexcept { return true; }
 };
 
@@ -53,6 +55,7 @@ struct NarrowConsumer {
     using channel_type = EdgeChannel<Edge>;
     static constexpr std::size_t per_call_working_set = 64;
     static constexpr std::size_t channel_capacity = 4;
+    static constexpr std::size_t sure_room = channel_capacity;
     [[nodiscard]] ::fixy::Option<int> try_pop() noexcept { return {}; }
 };
 
@@ -61,6 +64,7 @@ struct NarrowProducer {
     using channel_type = EdgeChannel<Edge>;
     static constexpr std::size_t per_call_working_set = 64;
     static constexpr std::size_t channel_capacity = 4;
+    static constexpr std::size_t sure_room = channel_capacity;
     [[nodiscard]] bool try_push(int const&) noexcept { return true; }
 };
 
@@ -88,20 +92,25 @@ using NarrowPublishStage = cc::Stage<&narrow_publish_body, ::fixy::HotFgCtx>;
 // holds.  The count holds each bump, so its writer never waits.
 struct Ring {
     static constexpr std::size_t channel_capacity = 1024;
+    static constexpr std::size_t sure_room = channel_capacity;
 };
 struct Count {
     static constexpr std::size_t channel_capacity = 0xFFFFFFFFu;
+    static constexpr std::size_t sure_room = channel_capacity;
 };
 struct Mailbox {
     static constexpr std::size_t channel_capacity = 1;
+    static constexpr std::size_t sure_room = channel_capacity;
 };
 struct JobDone {
     static constexpr std::size_t channel_capacity = 1;
+    static constexpr std::size_t sure_room = channel_capacity;
 };
 
 // A mailbox that no foreground sends into.
 struct OtherMailbox {
     static constexpr std::size_t channel_capacity = 1;
+    static constexpr std::size_t sure_room = channel_capacity;
 };
 
 // The sequence lock of the regions that the foreground holds.

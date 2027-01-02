@@ -18,8 +18,10 @@
 //   PartBound            the most contents of a part, and the most memory of it
 //   StatesSureRoom<Channel>
 //                        a channel that tells how many contents one starting thread always gets in
+//   sure_room_of<Channel>()
+//                        that count
 //   sure_room_or<Channel>(stated)
-//                        the room that a proof of a wait counts for a channel
+//                        that count, or a stated number for a channel that does not tell it
 //
 // Place
 //   A side starts a content in an empty place, and a side ends it.  The place is then
@@ -262,6 +264,12 @@ template <class Channel>
     } else {
         return stated;
     }
+}
+
+// The sure room that a channel or a cell states.
+template <StatesSureRoom Channel>
+[[nodiscard]] consteval std::size_t sure_room_of() noexcept {
+    return sure_room_or<Channel>(0);
 }
 
 // A part whose mint takes its size (the size of the mint).

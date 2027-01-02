@@ -33,6 +33,7 @@ struct Job {};
 template <std::size_t N>
 struct Slots {
     static constexpr std::size_t channel_capacity = N;
+    static constexpr std::size_t sure_room = channel_capacity;
 };
 
 using s::Continue;

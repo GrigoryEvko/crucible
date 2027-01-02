@@ -39,6 +39,7 @@ struct Ping {};
 struct Pong {};
 struct NarrowEnd {
     static constexpr std::size_t channel_capacity = 1;
+    static constexpr std::size_t sure_room = channel_capacity;
 };
 using EagerLeft = s::Send<Ping, s::Send<Ping, s::Recv<Pong, s::End>>>;
 using PatientRight = s::Send<Pong, s::Recv<Ping, s::Recv<Ping, s::End>>>;

@@ -9,6 +9,7 @@
 #include "period_loop.h"
 
 #include <fixy/Core.h>
+#include <fixy/Mutation.h>
 #include <fixy/check/Check.h>
 #include <fixy/concurrent/MergeChannel.h>
 #include <fixy/concurrent/MergeRing.h>
@@ -16,10 +17,12 @@
 #include <fixy/concurrent/StageNet.h>
 #include <foundation/Linear.h>
 #include <foundation/alloc/PlaceFacts.h>
+#include <foundation/core/Choice.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/permissions/Permission.h>
 
 #include <cstddef>
+#include <cstdint>
 #include <utility>
 
 namespace {
@@ -41,6 +44,8 @@ inline constexpr bool admits_period = cc::check_loop<period_loop::Loop<Channel, 
 // The correct twins of the fixtures neg_stage_loop_counts_*: each has one item less.
 static_assert(admits_period<period_loop::Ring<1, 8>, 1, 7> && !admits_period<period_loop::Ring<1, 8>, 1, 8>);
 static_assert(admits_period<period_loop::Ring<2, 4>, 1, 4> && !admits_period<period_loop::Ring<2, 4>, 1, 5>);
+// The correct twin of the fixture neg_stage_loop_states_no_room: the channel states its sure room.
+static_assert(admits_period<period_loop::EightSurePlaces, 1, 1> && !admits_period<period_loop::EightPlaces, 1, 1>);
 
 // The items of the longest period that the proof admits, when the receiver takes First items first.
 template <class Channel, std::size_t First, std::size_t Rest = 0>
@@ -86,28 +91,30 @@ template <class Received>
                                      [](cc::StreamEnded) noexcept { return false; });
 }
 
-// Runs one period, and reports its steps.  push and take are one try of a push and of a receive, and
-// each gives true for a step.  Each round gives each process one try of its next step.  True when the
-// period went through.  Complexity: linear in the items.
-template <class Push, class Take>
-[[nodiscard]] bool goes_through(::fixy::TextView name, Period period, Push const& push, Take const& take) noexcept {
+// Runs one period, and reports its steps.  push(sender) and take(receiver) are one try of a push and
+// of a receive, and each gives true for a step.  The run lends the two ends, so no closure captures a
+// linear end.  In each round the sender runs ahead until a push finds no room, and
+// then the receiver tries one step.  So a cell that loses an item loses it here.  True when the period
+// went through.  Complexity: linear in the items.
+template <class Sender, class Receiver, class Push, class Take>
+[[nodiscard]] bool goes_through(::fixy::TextView name, Period period, Sender& sender, Receiver& receiver,
+                                Push const& push, Take const& take) noexcept {
     PeriodRun run{};
     bool has_moved = true;
     while (has_moved && !run.is_through(period)) {
         has_moved = false;
-        if (run.pushed < period.items) {
-            if (push()) {
-                ++run.pushed;
-                has_moved = true;
-            }
-        } else if (!run.has_signal) {
+        while (run.pushed < period.items && push(sender)) {
+            ++run.pushed;
+            has_moved = true;
+        }
+        if (run.pushed == period.items && !run.has_signal) {
             run.has_signal = true;
             has_moved = true;
         }
         if (run.taken == period.first && !run.is_signal_taken) {
             run.is_signal_taken = run.has_signal;
             has_moved = has_moved || run.is_signal_taken;
-        } else if (run.taken < period.items && take()) {
+        } else if (run.taken < period.items && take(receiver)) {
             ++run.taken;
             has_moved = true;
         }
@@ -115,6 +122,15 @@ template <class Push, class Take>
     ::fixy::report(::fixy::Sink::Out, "  {}: {} items, {} before the wait: pushed {}, taken {}\n", name, period.items,
                    period.first, run.pushed, run.taken);
     return run.is_through(period);
+}
+
+// The same over a cell with no linear end, which the two closures can name.
+template <class Push, class Take>
+[[nodiscard]] bool goes_through(::fixy::TextView name, Period period, Push const& push, Take const& take) noexcept {
+    ::foundation::core::Unit no_end{};
+    return goes_through(
+        name, period, no_end, no_end, [&push](::foundation::core::Unit&) noexcept { return push(); },
+        [&take](::foundation::core::Unit&) noexcept { return take(); });
 }
 
 // ── The channels ──────────────────────────────────────────────────────────
@@ -136,9 +152,10 @@ struct Wire {
         cc::with_ends(wire, std::move(producer_perm), std::move(consumer_perm),
                       [&is_through, more](auto producer, auto consumer) noexcept {
                           is_through = goes_through(
-                              "wire", period_of<Channel, First>(more),
-                              [&producer]() noexcept { return producer.try_push(1); },
-                              [&consumer]() noexcept { return gives_item(consumer.try_receive()); });
+                              "wire", period_of<Channel, First>(more), producer, consumer,
+                              [](auto& end) noexcept { return end.try_push(1); },
+                              [](auto& end) noexcept { return gives_item(end.try_receive()); });
+                          static_cast<void>(std::move(producer).close());
                           ::foundation::linear::drop(std::move(consumer));
                       });
         return is_through;
@@ -169,9 +186,9 @@ struct LaneSet {
                         kNondet, std::move(lane),
                         [&is_through, more, consumer = std::move(opened)](auto producer) mutable noexcept {
                             is_through = goes_through(
-                                "lanes", period_of<Channel, First>(more),
-                                [&producer]() noexcept { return producer.try_push(1); },
-                                [&consumer]() noexcept { return gives_item(consumer.try_receive()); });
+                                "lanes", period_of<Channel, First>(more), producer, consumer,
+                                [](auto& end) noexcept { return end.try_push(1); },
+                                [](auto& end) noexcept { return gives_item(end.try_receive()); });
                             ::foundation::linear::drop(std::move(consumer));
                         })
                         .expect("the pool lends a producer while its root is in the pool"));
@@ -187,21 +204,21 @@ struct Merge {
 
     template <std::size_t First>
     [[nodiscard]] static bool runs(std::size_t more) noexcept {
-        return cc::mint_merge<Shape>(
-            eff::testing::test().alloc, Shape::producer_count::template constant<2>(),
-            [more](auto& channel, auto consumer, auto producers) noexcept {
-                using Channel = std::remove_cvref_t<decltype(channel)>;
-                auto second = producers.take_last().expect("the list holds two producers");
-                auto producer = producers.take_last().expect("the list holds two producers");
-                static_cast<void>(std::move(second).close());
-                bool const is_through = goes_through(
-                    "merge", period_of<Channel, First>(more), [&producer]() noexcept { return producer.try_push(1); },
-                    [&consumer]() noexcept { return gives_item(consumer.try_receive(kNondet)); });
-                static_cast<void>(std::move(producer).close());
-                static_cast<void>(std::move(consumer).close());
-                std::move(producers).expect_empty("the list held two producers");
-                return is_through;
-            });
+        return cc::mint_merge<Shape>(eff::testing::test().alloc, Shape::producer_count::template constant<2>(),
+                                     [more](auto& channel, auto consumer, auto producers) noexcept {
+                                         using Channel = std::remove_cvref_t<decltype(channel)>;
+                                         auto second = producers.take_last().expect("the list holds two producers");
+                                         auto producer = producers.take_last().expect("the list holds two producers");
+                                         static_cast<void>(std::move(second).close());
+                                         bool const is_through = goes_through(
+                                             "merge", period_of<Channel, First>(more), producer, consumer,
+                                             [](auto& end) noexcept { return end.try_push(1); },
+                                             [](auto& end) noexcept { return gives_item(end.try_receive(kNondet)); });
+                                         static_cast<void>(std::move(producer).close());
+                                         static_cast<void>(std::move(consumer).close());
+                                         std::move(producers).expect_empty("the list held two producers");
+                                         return is_through;
+                                     });
     }
 };
 
@@ -229,6 +246,44 @@ struct LaneBlock {
     }
 };
 
+// A mailbox of one word, whose poster waits until the word is empty.
+struct Mailbox {
+    using Slot = ::fixy::Atomic<std::uint32_t>;
+    struct SlotName {};
+    using Cell = cc::LoopCell<SlotName, Slot>;
+
+    template <std::size_t First>
+    [[nodiscard]] static bool runs(std::size_t more) noexcept {
+        Slot slot{};
+        return goes_through(
+            "mailbox", period_of<Cell, First>(more), [&slot]() noexcept { return slot.cas_acq_rel(0, 1).is_ok(); },
+            [&slot]() noexcept { return slot.cas_acq_rel(1, 0).is_ok(); });
+    }
+};
+
+// A count that a sender steps and a receiver waits on.  A step finds no full count, so the proof has no
+// longest period, and a period of many items goes through.
+[[nodiscard]] bool runs_over_a_count() noexcept {
+    using Count = ::fixy::AtomicMonotonic<std::uint64_t>;
+    struct CountName {};
+    using Cell = cc::LoopCell<CountName, Count>;
+    constexpr std::size_t rest = 39;
+    static_assert(Cell::sure_room == ~std::size_t{0} && admits_period<Cell, 1, rest>);
+    auto count = ::fixy::mint_atomic_monotonic<std::uint64_t>(0);
+    std::uint64_t waited_for = 0;
+    return goes_through(
+        "count", Period{.items = 1 + rest, .first = 1},
+        [&count]() noexcept {
+            static_cast<void>(count.bump());
+            return true;
+        },
+        [&count, &waited_for]() noexcept {
+            if (count.get() <= waited_for) return false;
+            ++waited_for;
+            return true;
+        });
+}
+
 // Runs the longest period that the proof admits, for each count of items before the wait from 1 on.
 // True when each of them goes through.
 template <class Kind, std::size_t... First>
@@ -249,6 +304,8 @@ int main() {
     is_sound = run_longest_periods<LaneSet<2, 4>>(std::make_index_sequence<2>{}) && is_sound;
     is_sound = run_longest_periods<Merge<8>>(std::make_index_sequence<2>{}) && is_sound;
     is_sound = run_longest_periods<LaneBlock<8>>(std::make_index_sequence<2>{}) && is_sound;
+    is_sound = run_longest_periods<Mailbox>(std::make_index_sequence<2>{}) && is_sound;
+    is_sound = runs_over_a_count() && is_sound;
     CRUCIBLE_TEST_ASSERT(kTest, is_sound && "the proof admits a loop that stops on the real channel");
 
     // One item more stops where the receiver holds back the most.  So the proof refuses no longer
@@ -259,6 +316,7 @@ int main() {
     CRUCIBLE_TEST_ASSERT(kTest, !(LaneSet<2, 4>::runs<1>(1)));
     CRUCIBLE_TEST_ASSERT(kTest, !Merge<8>::runs<1>(1));
     CRUCIBLE_TEST_ASSERT(kTest, !LaneBlock<8>::runs<1>(1));
+    CRUCIBLE_TEST_ASSERT(kTest, !Mailbox::runs<1>(1));
     ::fixy::check::pass(kTest, "test_loop_room: all tests passed\n");
     return 0;
 }

@@ -21,6 +21,7 @@
 #include <foundation/core/Atomic.h>
 #include <foundation/core/TypeParts.h>
 
+#include <cstddef>
 #include <cstdint>
 #include <type_traits>
 #include <utility>
@@ -43,6 +44,10 @@ public:
     using write_auth_type = WriteAuth;
     // The proof of the one writer of the count, which only WriteAuth makes.
     using writer_proof_type = ::foundation::SoleWriterProof<WriteAuth, Tag>;
+    // The sure room of the count in a proof of a wait (foundation/alloc/PlaceFacts.h).  A place is a
+    // value that the count did not reach.  A bump waits for no reader, and the count keeps each bump
+    // before it, so it is full only after 2^64 - 1 items.
+    static constexpr std::size_t sure_room = ~std::size_t{0};
 
 private:
     // The cell of an owner of the Atomic family (foundation/core/Atomic.h), so

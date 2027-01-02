@@ -130,6 +130,10 @@ concept IsRowLimit = requires {
 template <class Taker, class Giver, IsRowLimit Limit>
 class RowsInFlight final : public Limit {
 public:
+    // The sure room of the give-backs in a proof of a wait (foundation/alloc/PlaceFacts.h).  A
+    // give-back is a step of a count, so it waits for nothing.  The taker waits for room.
+    static constexpr size_t sure_room = ::fixy::AtomicMonotonic<uint64_t>::sure_room;
+
     RowsInFlight() noexcept = default;
     RowsInFlight(RowsInFlight const&) = delete("the two stages of one pipeline count in one object");
     RowsInFlight& operator=(RowsInFlight const&) = delete("the two stages of one pipeline count in one object");

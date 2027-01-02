@@ -21,9 +21,11 @@ struct Y {};
 // Channel types that state a capacity.
 struct OneSlot {
     static constexpr std::size_t channel_capacity = 1;
+    static constexpr std::size_t sure_room = channel_capacity;
 };
 struct TwoSlots {
     static constexpr std::size_t channel_capacity = 2;
+    static constexpr std::size_t sure_room = channel_capacity;
 };
 
 template <typename Role, typename Local>

@@ -3743,6 +3743,11 @@ fixy_neg_compile_test(neg_sess_subtype_async_silent_channel
   "constraints not satisfied"
   "satisfaction of .StatesChannelCapacity<Channel>. .with Channel = .*SilentEnd")
 
+# A capacity alone does not tell how many places a peer holds back while it waits.
+fixy_neg_compile_test(neg_sess_subtype_async_states_no_room
+  "static assertion failed: .Channel_States_No_Sure_Room. this channel type states a capacity and no sure room"
+  "with Channel = .*UnsureSlot")
+
 # Fair termination.  Composition refuses to let a Loop of the prefix
 # capture an open Continue of the suffix, refinement keeps each exit of
 # the supertype, and compatibility asks for refinement both ways.
@@ -8826,6 +8831,11 @@ fixy_neg_compile_test(neg_stage_loop_counts_another_lane
   "static assertion failed"
   "liveness: a cycle of waits holds no token: sender sends 'channel 0' step 5 <- receiver receives 'channel 0' step 1 <- receiver receives 'channel 1' step 0"
   "neg_stage_loop_counts_another_lane\\.cpp:[0-9]+:[0-9]+: +required from here")
+
+fixy_neg_compile_test(neg_stage_loop_states_no_room
+  "static assertion failed"
+  "loop: 'sender' sends into 'channel 0', which states a capacity and no sure room\\."
+  "neg_stage_loop_states_no_room\\.cpp:[0-9]+:[0-9]+: +required from here")
 
 fixy_neg_compile_test(neg_stage_loop_arms_disagree_on_capacity
   "static assertion failed"

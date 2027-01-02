@@ -70,14 +70,19 @@
 //   the range, by the same rule.
 //
 //   A channel that states its sure room (StatesSureRoom of foundation/alloc/
-//   PlaceFacts.h) counts with this room and not with its whole capacity.  A channel
-//   that states a capacity alone counts whole, so its author answers for each place.
+//   PlaceFacts.h) counts with this room and not with its whole capacity.  A loop refuses
+//   a channel that states a capacity above 0 and no sure room.
 //   A consumer of lanes or of a merge gives its places back some pops later, and it can
 //   wait for another channel in between.  A producer there holds one lane, and never
 //   the cells of the others.  So a proof with the whole capacity admits a loop that stops
-//   (test/fixy/test_loop_room.cpp).  Two things stay outside of the system: a wait
-//   inside the body of a visit, and contents that a process keeps in a variable of its
-//   own between two ends.
+//   (test/fixy/test_loop_room.cpp).
+//
+//   Three things stay outside of the system:
+//     - A wait inside the body of a visit.
+//     - Contents that a process keeps in a variable of its own between two ends.
+//     - A send that replaces a content that nobody took, such as the store of a flag.  The
+//       system reads it as a send that waits for room.  So the caller makes sure that the
+//       receiver takes each content before the next send, as with one flag for each job.
 //
 //   The edges of a well-formed graph run forward.  With a capacity of one
 //   message or more on each channel, each wait of a period then goes forward
@@ -339,30 +344,45 @@ struct channel_of_end<End> {
 };
 
 // The capacity that the system counts for the channel of a handle (the marked
-// system): the sure room of a channel that states its facts, and else the capacity
-// that the handle states.  It is cut at the top of the range of a channel of a
-// system, and it is 0 for a handle that states none, which only a sink can be.
+// system): the sure room of the channel, the one that the handle states for a channel
+// that states none, and else the capacity that the handle states.  A loop refuses an end
+// of the last kind (find_capacity_fault_).  A graph alone can read it, because each edge
+// runs forward, so one place on each edge is enough.  The count is cut at the top of the
+// range of a channel of a system, and it is 0 for a handle that states none, which only a
+// sink can be.
 template <class Handle>
 [[nodiscard]] consteval std::uint32_t capacity_of_handle_() noexcept {
     if constexpr (StatesHandleCapacity<Handle>) {
         constexpr std::size_t counted = ::foundation::alloc::sure_room_or<typename channel_of_end<Handle>::type>(
-            static_cast<std::size_t>(Handle::channel_capacity));
+            ::foundation::alloc::sure_room_or<std::remove_cvref_t<Handle>>(
+                static_cast<std::size_t>(Handle::channel_capacity)));
         return counted < 0xFFFFFFFFu ? static_cast<std::uint32_t>(counted) : 0xFFFFFFFFu;
     } else {
         return 0;
     }
 }
 
-// Whether the type of an end of a loop states the capacity of its channel.
+// Whether the type of an end of a loop states the capacity of its channel, and the room that a
+// proof can count for it.
 enum class CapacityStatement : std::uint8_t {
     None = 0,
     Stated = 1,
+    // The type states a capacity above 0, and neither the channel nor the end states the sure room.
+    StatedWithNoRoom = 2,
 };
 
-// The capacity statement of a handle or of a channel type.
+// The capacity statement of a handle or of a channel type.  A rendezvous has no place, so it owes no
+// sure room.
 template <class Handle>
 [[nodiscard]] consteval CapacityStatement capacity_statement_of_() noexcept {
-    return StatesHandleCapacity<Handle> ? CapacityStatement::Stated : CapacityStatement::None;
+    if constexpr (!StatesHandleCapacity<Handle>) {
+        return CapacityStatement::None;
+    } else {
+        constexpr bool has_room = static_cast<std::size_t>(Handle::channel_capacity) == 0
+                               || ::foundation::alloc::StatesSureRoom<typename channel_of_end<Handle>::type>
+                               || ::foundation::alloc::StatesSureRoom<std::remove_cvref_t<Handle>>;
+        return has_room ? CapacityStatement::Stated : CapacityStatement::StatedWithNoRoom;
+    }
 }
 
 // The kinds of the names of the processes and the channels of the marked
@@ -630,6 +650,16 @@ template <class Runner>
 using pipeline_graph_t = typename detail::pipeline_graph<Runner>::type;
 
 // ── The loop ────────────────────────────────────────────────────────────
+
+// A cell of a loop that is no channel of the base, such as a mailbox, a flag or a count that one
+// process waits on.  Cell is the type of the object that holds the contents, and the proof counts the
+// sure room that this type states.  Name tells two cells of one type apart.
+template <class Name, class Cell>
+    requires ::foundation::alloc::StatesSureRoom<Cell>
+struct LoopCell final {
+    static constexpr std::size_t sure_room = ::foundation::alloc::sure_room_of<Cell>();
+    static constexpr std::size_t channel_capacity = sure_room;
+};
 
 // One send into the channel (the loop).
 template <class Channel>
@@ -1069,6 +1099,9 @@ enum class LoopFaultCode : std::uint8_t {
     // The fault names the channel, the capacity of the channel, and the other
     // capacity that an end of the channel states.
     CapacityDisagrees = 5,
+    // The fault names the process, the move and the channel of the first end
+    // whose channel states no sure room.
+    RoomUnstated = 6,
 };
 
 // The fault of the ends of a loop.
@@ -1173,7 +1206,8 @@ template <std::size_t Count>
 }
 
 // The first end of a channel that states no capacity, as the fault
-// CapacityUnstated, or that states another capacity than the capacity of its
+// CapacityUnstated, whose channel states no sure room, as the fault RoomUnstated,
+// or that states another capacity than the capacity of its
 // channel, as the fault CapacityDisagrees, or NoFault (the loop).  The
 // capacity of the channel is the capacity of its first end that states one.
 // Complexity: linear in the ends.
@@ -1185,8 +1219,11 @@ template <std::size_t Count>
         if (!is_channel_move_(end.move)) continue;
         std::uint32_t const channel = shape.place_of[index];
         if (end.statement != CapacityStatement::Stated) {
-            return LoopFault{
-                .code = LoopFaultCode::CapacityUnstated, .inside = end.move, .process = end.process, .place = channel};
+            return LoopFault{.code = end.statement == CapacityStatement::None ? LoopFaultCode::CapacityUnstated
+                                                                              : LoopFaultCode::RoomUnstated,
+                             .inside = end.move,
+                             .process = end.process,
+                             .place = channel};
         }
         if (end.capacity == shape.capacity_of[channel]) continue;
         return LoopFault{.code = LoopFaultCode::CapacityDisagrees,
@@ -1508,7 +1545,7 @@ template <class Loop>
 // process does not write or that one other process does not read, of its
 // first wait inside a bracket, or of its first bracket of a writer inside a
 // read (the locks).  Then the refusal of the first end of a channel that
-// states no capacity or another capacity than an earlier end of that channel
+// states no capacity, no sure room, or another capacity than an earlier end of that channel
 // (the loop), the refusal of a channel whose period does not give back its
 // marking (the arms), the
 // verdict of check_liveness on its marked system, or the admitted verdict for
@@ -1559,6 +1596,15 @@ template <class Loop>
             .put_name(net::NetName{detail::index_label_v<LabelKind::Channel, fault.place>.text})
             .put("' through an end that states no capacity.  Each end of a channel in a loop states its capacity, "
                  "and a rendezvous states 0.");
+    } else if constexpr (fault.code == LoopFaultCode::RoomUnstated) {
+        constexpr bool is_send = fault.inside == detail::LoopMove::Send;
+        return net::NetVerdict::refuse("loop: '")
+            .put_name(detail::name_of_process_at_(Loop{}, fault.process))
+            .put(is_send ? "' sends into '" : "' receives from '")
+            .put_name(net::NetName{detail::index_label_v<LabelKind::Channel, fault.place>.text})
+            .put(
+                "', which states a capacity and no sure room.  Its receiver can hold places back while it waits.  Give "
+                "the channel place_facts(), or the constant sure_room (foundation/alloc/PlaceFacts.h).");
     } else if constexpr (fault.code == LoopFaultCode::CapacityDisagrees) {
         return net::NetVerdict::refuse("loop: the ends of '")
             .put_name(net::NetName{detail::index_label_v<LabelKind::Channel, fault.place>.text})
@@ -1588,7 +1634,7 @@ template <class Loop>
 }
 
 // The door: a loop whose locks are not wired, whose process waits inside a
-// bracket, whose end of a channel states no capacity or another capacity,
+// bracket, whose end of a channel states no capacity, no sure room or another capacity,
 // whose period changes the count of the messages in a channel, or whose
 // marked system holds a cycle of waits with no token, does not compile.
 // One static_assert fires, with the text of the verdict.

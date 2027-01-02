@@ -201,6 +201,7 @@ static_assert(!HasGet<CacheLine<int>> && !HasGet<CacheLine<int> const>);
 // The closed surface of the family (plan section 10.2, item 9).  The list
 // holds the names of the family of plan section 11.6, value_type and
 // observed of main, and brand_type, the member that foundation/Brand.h reads.
+// sure_room is the fact that a proof of a wait reads.
 // The four members of the reader belong to each specialization of
 // atomic_word, and the list names them for the reader and the members of the
 // word protocol of a class.
@@ -213,7 +214,7 @@ inline constexpr TextView atomic_names{
     "from_atomic_word atomic_empty_word is_atomic_word_of_niche is_niche_voucher cas_seq_cst CasLost "
     "ThreadClaim Seed ThreadIdentity calling_thread_identity load_seed value reload cas_weak_relaxed "
     "is_held_by_caller "
-    "try_claim_by_caller release_by_caller load_relaxed SoleFiller fill take"};
+    "try_claim_by_caller release_by_caller load_relaxed SoleFiller fill take sure_room"};
 CRUCIBLE_CLOSED_SURFACE(atomic_names, Atomic<int>);
 CRUCIBLE_CLOSED_SURFACE(atomic_names, Atomic<std::uint64_t>);
 CRUCIBLE_CLOSED_SURFACE(atomic_names, Atomic<Pair>);

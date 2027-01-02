@@ -1336,12 +1336,16 @@ concept StatesOneChannelCapacity = StatesChannelCapacity<ChannelA> && StatesChan
                                 && (static_cast<std::size_t>(std::remove_cvref_t<ChannelA>::channel_capacity)
                                     == static_cast<std::size_t>(std::remove_cvref_t<ChannelB>::channel_capacity));
 
-// The messages that a proof counts for a queue of the channel type: its sure room when it states
-// its facts as a part (foundation/alloc/PlaceFacts.h), and else the capacity that it states.  A peer
-// that waits for a message can hold back the other places.
+// The messages that a proof counts for a queue of the channel type: its sure room
+// (foundation/alloc/PlaceFacts.h).  A peer that waits for a message can hold back the other places, so
+// a channel type that states a capacity alone does not compile here.
 template <typename Channel>
     requires StatesChannelCapacity<Channel>
 [[nodiscard]] consteval std::size_t counted_capacity_of() noexcept {
+    static_assert(::foundation::alloc::StatesSureRoom<std::remove_cvref_t<Channel>>,
+                  "[Channel_States_No_Sure_Room] this channel type states a capacity and no sure room.  Its receiver "
+                  "can hold places back while it waits, so a proof cannot count the whole capacity.  Give the channel "
+                  "place_facts(), or the constant sure_room (foundation/alloc/PlaceFacts.h).");
     return ::foundation::alloc::sure_room_or<std::remove_cvref_t<Channel>>(
         static_cast<std::size_t>(std::remove_cvref_t<Channel>::channel_capacity));
 }
@@ -1412,9 +1416,11 @@ using LateTwice = ::fixy::session::Recv<
 // Channel ends that state a capacity.
 struct OneSlot {
     static constexpr std::size_t channel_capacity = 1;
+    static constexpr std::size_t sure_room = channel_capacity;
 };
 struct FourSlots {
     static constexpr std::size_t channel_capacity = 4;
+    static constexpr std::size_t sure_room = channel_capacity;
 };
 }  // namespace fixy::session::detail::subtype_armed_witness
 

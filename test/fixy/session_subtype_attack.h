@@ -75,6 +75,7 @@ using late = typename receives<K, B, typename sends<K, A, End>::type>::type;
 template <std::size_t C>
 struct ring {
     static constexpr std::size_t channel_capacity = C;
+    static constexpr std::size_t sure_room = channel_capacity;
 };
 
 // Two labels.  The choice group checks them, and the keyed group sends

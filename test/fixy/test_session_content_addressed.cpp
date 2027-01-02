@@ -96,6 +96,7 @@ static_assert(!fs::equivalent_sync_v<fs::Recv<Ca<Sized>, fs::End>, fs::Recv<Size
 // from the empty set, so only the payload order can refuse the pair.
 struct OneSlot {
     static constexpr std::size_t channel_capacity = 1;
+    static constexpr std::size_t sure_room = 1;
 };
 using MarkerSide = fs::Send<Ca<TX>, fs::Recv<Ca<TX>, fs::End>>;
 using TokenSide = fs::Recv<TX, fs::Send<TX, fs::End>>;

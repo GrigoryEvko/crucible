@@ -9,7 +9,8 @@
 // signal.
 //
 // test_loop_room.cpp runs such periods on real channels.  Each fixture neg_stage_loop_counts_*
-// checks a period of one item more than the longest one that the proof admits.
+// checks a period of one item more than the longest one that the proof admits.  The fixture
+// neg_stage_loop_states_no_room checks a channel that states no sure room.
 
 #include <fixy/concurrent/LaneRing.h>
 #include <fixy/concurrent/StageNet.h>
@@ -33,6 +34,7 @@ struct ReceiverName {
 // The signal: one cell, whose consumer gives its place back at each pop.
 struct SignalCell {
     static constexpr std::size_t channel_capacity = 1;
+    static constexpr std::size_t sure_room = channel_capacity;
 };
 
 // One end for each index of a pack.
@@ -52,6 +54,15 @@ struct loop_of<Channel, std::index_sequence<First...>, std::index_sequence<Rest.
 // The loop whose receiver takes First items before it waits for the signal, and Rest items after it.
 template <class Channel, std::size_t First, std::size_t Rest>
 using Loop = typename loop_of<Channel, std::make_index_sequence<First>, std::make_index_sequence<Rest>>::type;
+
+// A channel that states eight places and no sure room, and the same channel with its sure room.
+struct EightPlaces {
+    static constexpr std::size_t channel_capacity = 8;
+};
+struct EightSurePlaces {
+    static constexpr std::size_t channel_capacity = 8;
+    static constexpr std::size_t sure_room = channel_capacity;
+};
 
 // A ring of Lanes lanes of Cells cells, which states its facts.
 struct RingOwner {};

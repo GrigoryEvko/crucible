@@ -39,6 +39,7 @@ struct Job {};
 struct StopCmd {};
 struct RingEnd {
     static constexpr std::size_t channel_capacity = 1;
+    static constexpr std::size_t sure_room = channel_capacity;
 };
 using AwaitsStop = s::Loop<s::Offer<s::Recv<Job, s::Continue>, s::Recv<StopCmd, s::End>>>;
 using NeverStops = s::Loop<s::Select<s::Send<Job, s::Continue>>>;

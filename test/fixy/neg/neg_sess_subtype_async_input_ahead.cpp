@@ -15,6 +15,7 @@ using Early = s::Send<PingReq, s::Recv<StopReq, s::End>>;
 using Late = s::Recv<StopReq, s::Send<PingReq, s::End>>;
 struct EightSlots {
     static constexpr std::size_t channel_capacity = 8;
+    static constexpr std::size_t sure_room = channel_capacity;
 };
 
 }  // namespace

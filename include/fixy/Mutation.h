@@ -1162,6 +1162,17 @@ public:
     using row_discipline = ::fixy::row_discipline::atomic_monotonic<Cmp>;
     using row_payload = T;
     using writer_type = Writer;
+    // The sure room of the counter in a proof of a wait (foundation/alloc/PlaceFacts.h).  A place is a
+    // value that the counter did not reach.  A step waits for no reader, and the value keeps each step
+    // before it, so a reader that waits for a value sees each later one too.  So a counter of an
+    // unsigned number is full only at the end of its type.  A counter of another type states one place.
+    static constexpr std::size_t sure_room = [] consteval noexcept {
+        if constexpr (std::unsigned_integral<T> && sizeof(T) <= sizeof(std::size_t)) {
+            return std::size_t{::foundation::core::max_of<T>};
+        } else {
+            return std::size_t{1};
+        }
+    }();
 
     // The seed of a counter of tickets (the writer of a counter): the seed of
     // its count (foundation/core/Atomic.h), and a swap that keeps the counter

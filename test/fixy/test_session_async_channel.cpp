@@ -132,12 +132,14 @@ struct Deadline {
 struct LeftEnd {
     static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     static constexpr std::size_t channel_capacity = 1;
+    static constexpr std::size_t sure_room = channel_capacity;
     ::fixy::Ref<Pipe, PipeBrand> pipe;
     [[no_unique_address]] s::MoveOnlyResource one_holder{};
 };
 struct RightEnd {
     static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     static constexpr std::size_t channel_capacity = 1;
+    static constexpr std::size_t sure_room = channel_capacity;
     ::fixy::Ref<Pipe, PipeBrand> pipe;
     [[no_unique_address]] s::MoveOnlyResource one_holder{};
 };
@@ -150,6 +152,7 @@ static_assert(::foundation::transfer::Sendable<LeftEnd> && ::foundation::transfe
 // states nothing.  Only the gate reads them.
 struct WideEnd {
     static constexpr std::size_t channel_capacity = 2;
+    static constexpr std::size_t sure_room = channel_capacity;
 };
 struct SilentEnd {};
 

@@ -211,6 +211,7 @@ using CrossedRing = s::TypingContext<At<P, RingP>, At<Q, RingQ>, At<R, RingR>>;
 // The channel of the explorer at capacity 1: a queue of one message.
 struct OneMessageQueue {
     static constexpr std::size_t channel_capacity = 1;
+    static constexpr std::size_t sure_room = channel_capacity;
 };
 
 namespace net = ::foundation::algebra::net;

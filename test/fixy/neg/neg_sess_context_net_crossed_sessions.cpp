@@ -21,6 +21,7 @@ struct Y {};
 
 struct OneSlot {
     static constexpr std::size_t channel_capacity = 1;
+    static constexpr std::size_t sure_room = channel_capacity;
 };
 
 using SessionOne = g::Msg<P, Q, X, int, g::End>;

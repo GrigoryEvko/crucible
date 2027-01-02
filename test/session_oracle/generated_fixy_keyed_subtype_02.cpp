@@ -34,6 +34,7 @@ namespace fs = ::fixy::session;
 // The end of a channel that holds 3 messages in each direction.
 struct oracle_channel {
     static constexpr unsigned channel_capacity = 3;
+    static constexpr unsigned sure_room = channel_capacity;
 };
 
 namespace session_oracle::fixy_keyed_subtype {

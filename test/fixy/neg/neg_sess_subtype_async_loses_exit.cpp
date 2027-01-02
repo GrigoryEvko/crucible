@@ -18,6 +18,7 @@ using Patient = s::Loop<s::Recv<Tick, s::Select<s::Send<Job, s::Continue>, s::Se
 using Eager = s::Loop<s::Select<s::Send<Job, s::Recv<Tick, s::Continue>>>>;
 struct TwoSlots {
     static constexpr std::size_t channel_capacity = 2;
+    static constexpr std::size_t sure_room = channel_capacity;
 };
 
 }  // namespace

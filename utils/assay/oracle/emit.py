@@ -86,6 +86,7 @@ def subtype_channel_decl() -> str:
     return (f"// The end of a channel that holds {SUBTYPE_CAPACITY} messages in each direction.\n"
             f"struct {SUBTYPE_CHANNEL} {{\n"
             f"    static constexpr unsigned channel_capacity = {SUBTYPE_CAPACITY};\n"
+            f"    static constexpr unsigned sure_room = channel_capacity;\n"
             f"}};\n")
 
 

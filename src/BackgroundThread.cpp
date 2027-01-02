@@ -476,26 +476,14 @@ struct PublishName {
     static constexpr ::foundation::algebra::net::NetName process_name{"publish"};
 };
 
-// The cells of the loop around the stages, each with its capacity.  The
-// count reads as a channel of the top capacity of a channel of a system.
-struct RingChannel {
-    static constexpr uint32_t channel_capacity = TraceRing::CAPACITY;
-};
-struct ProcessedCountChannel {
-    static constexpr uint32_t channel_capacity = ~uint32_t{0};
-};
-struct OwnerMailboxChannel {
-    static constexpr uint32_t channel_capacity = 1;
-};
-struct JobDoneChannel {
-    static constexpr uint32_t channel_capacity = 1;
-};
-struct WorkRoomChannel {
-    static constexpr uint32_t channel_capacity = ~uint32_t{0};
-};
-struct RegionRoomChannel {
-    static constexpr uint32_t channel_capacity = ~uint32_t{0};
-};
+// The names of the cells of the loop around the stages.  run_pipeline_ binds each name to the type of
+// the object that holds the contents of the cell (LoopCell of fixy/concurrent/StageNet.h).
+struct RingCell {};
+struct ProcessedCountCell {};
+struct OwnerMailboxCell {};
+struct JobDoneCell {};
+struct WorkRoomCell {};
+struct RegionRoomCell {};
 
 namespace {
 
@@ -2390,47 +2378,49 @@ void BackgroundThread::run_pipeline_(PipelineCtx const& ctx) noexcept {
                 && marked.channels[3].capacity == Pipeline::StartChannel::channel_capacity
                 && marked.channels[4].capacity == 0;
         }());
-        using drain_process =
-            cc::LoopProcess<loop::DrainName, cc::ReceivesOn<loop::RingChannel>, cc::StageEdges<graph, 0>>;
-        using detect_process =
-            cc::LoopProcess<loop::DetectName, cc::StageEdges<graph, 1>, cc::ReceivesOn<loop::WorkRoomChannel>>;
-        using build_process =
-            cc::LoopProcess<loop::BuildName, cc::StageEdges<graph, 2>, cc::SendsOn<loop::WorkRoomChannel>,
-                            cc::ReceivesOn<loop::RegionRoomChannel>>;
-        using job_foreground =
-            cc::LoopProcess<loop::ForegroundName, cc::SendsOn<loop::RingChannel>,
-                            cc::SendsOn<loop::OwnerMailboxChannel>, cc::ReceivesOn<loop::JobDoneChannel>,
-                            cc::ReceivesOn<loop::ProcessedCountChannel>>;
-        using flush_arm = cc::StageLoop<
-            cc::LoopProcess<loop::ForegroundName, cc::SendsOn<loop::RingChannel>,
-                            cc::ReceivesOn<loop::ProcessedCountChannel>>,
-            drain_process, detect_process, build_process,
-            cc::LoopProcess<loop::PublishName, cc::StageEdges<graph, 3>, cc::SendsOn<loop::RegionRoomChannel>,
-                            cc::SendsOn<loop::ProcessedCountChannel>>>;
+        // The cells of the loop around the stages.  Each one takes its room from the object that holds
+        // its contents.  The ring holds ops, the mailbox one job, and the flag of a job one signal.  The
+        // three others are counts: a place is a value that the count did not reach, so a send never
+        // waits there.
+        using ring = cc::LoopCell<loop::RingCell, TraceRing>;
+        using processed_count = cc::LoopCell<loop::ProcessedCountCell, TotalProcessedCell>;
+        using owner_mailbox = cc::LoopCell<loop::OwnerMailboxCell, decltype(owner_mailbox_)>;
+        using job_done = cc::LoopCell<loop::JobDoneCell, decltype(OwnerJob::done)>;
+        using work_room = cc::LoopCell<loop::WorkRoomCell, decltype(rows_in_flight_)>;
+        using region_room = cc::LoopCell<loop::RegionRoomCell, decltype(region_rows_)>;
+        using drain_process = cc::LoopProcess<loop::DrainName, cc::ReceivesOn<ring>, cc::StageEdges<graph, 0>>;
+        using detect_process = cc::LoopProcess<loop::DetectName, cc::StageEdges<graph, 1>, cc::ReceivesOn<work_room>>;
+        using build_process = cc::LoopProcess<loop::BuildName, cc::StageEdges<graph, 2>, cc::SendsOn<work_room>,
+                                              cc::ReceivesOn<region_room>>;
+        using job_foreground = cc::LoopProcess<loop::ForegroundName, cc::SendsOn<ring>, cc::SendsOn<owner_mailbox>,
+                                               cc::ReceivesOn<job_done>, cc::ReceivesOn<processed_count>>;
+        using flush_arm =
+            cc::StageLoop<cc::LoopProcess<loop::ForegroundName, cc::SendsOn<ring>, cc::ReceivesOn<processed_count>>,
+                          drain_process, detect_process, build_process,
+                          cc::LoopProcess<loop::PublishName, cc::StageEdges<graph, 3>, cc::SendsOn<region_room>,
+                                          cc::SendsOn<processed_count>>>;
         using job_arm = cc::StageLoop<
             job_foreground, drain_process, detect_process, build_process,
-            cc::LoopProcess<loop::PublishName, cc::ReceivesOn<loop::OwnerMailboxChannel>,
-                            cc::SendsOn<loop::JobDoneChannel>, cc::StageEdges<graph, 3>,
-                            cc::SendsOn<loop::RegionRoomChannel>, cc::SendsOn<loop::ProcessedCountChannel>>>;
+            cc::LoopProcess<loop::PublishName, cc::ReceivesOn<owner_mailbox>, cc::SendsOn<job_done>,
+                            cc::StageEdges<graph, 3>, cc::SendsOn<region_room>, cc::SendsOn<processed_count>>>;
         using late_job_arm = cc::StageLoop<
             job_foreground, drain_process, detect_process, build_process,
-            cc::LoopProcess<loop::PublishName, cc::StageEdges<graph, 3>, cc::SendsOn<loop::RegionRoomChannel>,
-                            cc::SendsOn<loop::ProcessedCountChannel>, cc::ReceivesOn<loop::OwnerMailboxChannel>,
-                            cc::SendsOn<loop::JobDoneChannel>>>;
+            cc::LoopProcess<loop::PublishName, cc::StageEdges<graph, 3>, cc::SendsOn<region_room>,
+                            cc::SendsOn<processed_count>, cc::ReceivesOn<owner_mailbox>, cc::SendsOn<job_done>>>;
         cc::ensure_arms_live<flush_arm, job_arm, late_job_arm>();
         // The channels of the flush arm are the ring, the count, the three
         // channels between the stages, and the room of the works and of the
-        // regions.  Each takes the capacity of its type.
+        // regions.  Each one counts with the sure room of its type.
         static_assert([] consteval noexcept {
             constexpr auto marked = cc::marked_system_of_loop<flush_arm>();
-            return marked.channels[0].capacity == TraceRing::CAPACITY
-                && marked.channels[1].capacity == loop::ProcessedCountChannel::channel_capacity
+            return marked.channels[0].capacity == TraceRing::CAPACITY && marked.channels[1].capacity == ~uint32_t{0}
                 && marked.channels[2].capacity == Pipeline::TraceBatchChannel::channel_capacity
                 && marked.channels[3].capacity == Pipeline::BuildWorkChannel::channel_capacity
-                && marked.channels[4].capacity == loop::WorkRoomChannel::channel_capacity
+                && marked.channels[4].capacity == ~uint32_t{0}
                 && marked.channels[5].capacity == Pipeline::GraphPublishChannel::channel_capacity
-                && marked.channels[6].capacity == loop::RegionRoomChannel::channel_capacity;
+                && marked.channels[6].capacity == ~uint32_t{0};
         }());
+        static_assert(owner_mailbox::sure_room == 1 && job_done::sure_room == 1);
 
         // No stage pins to the CPU of the producer.  The stages spin only on
         // reserved cores of the process, one for each stage, because a stage

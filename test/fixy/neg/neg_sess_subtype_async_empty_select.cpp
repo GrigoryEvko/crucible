@@ -14,6 +14,7 @@ using Empty = s::Select<>;
 using One = s::Select<s::Send<PingReq, s::End>>;
 struct FourSlots {
     static constexpr std::size_t channel_capacity = 4;
+    static constexpr std::size_t sure_room = channel_capacity;
 };
 
 }  // namespace
