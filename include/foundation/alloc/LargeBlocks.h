@@ -352,7 +352,8 @@ private:
     [[nodiscard, gnu::noinline]] AddressWord take_other_(std::uint32_t group, std::uint32_t count, ShortTake begun,
                                                          Old old) noexcept {
         TurnMark const own = own_mark_();
-        Found found{group * kSpacesOfNode, spaces_[group * kSpacesOfNode].place_of(begun)};
+        std::uint32_t const first = group * kSpacesOfNode;
+        Found found{first, spaces_[first].place_of(begun)};
         if (begun.end == ShortEnd::busy) {
             found.space = wait_for_space_(group, own);
             if (found.space == kSpaceCount) return AddressWord{0};
@@ -374,6 +375,9 @@ private:
         LargeSpace& space = spaces_[found.space];
         NewBlock const block = space.note_frames(static_cast<FreePlace&&>(found.place), old);
         space.end_turn();
+        // The first space asked before the take.  Another space asks here, and its next take follows the answer.
+        if (found.space != first && space.has_question(count)) [[unlikely]]
+            ask_before_take_(space, count);
         // The next take asks about this block.  Each of its granules had no frame before, so its frames are its own.
         if (block.fresh == count && !space.habit(count).is_known()) [[unlikely]]
             static_cast<void>(space.swap_sample(block.run));

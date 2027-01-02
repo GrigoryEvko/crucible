@@ -28,7 +28,8 @@
 //   - The process can write 32 MiB of a space first, and then the pieces that its blocks need, and no granule after them.
 //     Two pieces beside each other stay two mappings, and each one prefers the node of its space.  A take whose piece the
 //     kernel refuses to open gives no block and keeps no granule.
-//   - A take that finds a busy space goes to the next one, and a give there does not wait.
+//   - A take that finds a busy space goes to the next one, and a give there does not wait.  The next space learns the habit
+//     of the program too.
 //   - A thread that moved to another node takes the memory that it freed, while the pages have their frames.
 //   - A thread of another node looks at a free place with no page and does not use it.  Then the next block there counts as
 //     held memory, a zeroed take reads zero in it, and its pages go back after its give.
@@ -755,6 +756,24 @@ void learn_full_blocks(TestRunnerCtx const& test, std::size_t bytes) noexcept {
     }
 }
 
+// With the first space busy, the blocks of a program come from the second one, and that space learns their habit too.
+void each_space_learns_the_habit(TestRunnerCtx const& test) {
+    run_child(test, [&test] noexcept {
+        constexpr std::size_t kBytes = 24 * kMiB;
+        alloc::AddressWord const own = take(3 * kMiB);
+        CRUCIBLE_TEST_ASSERT(test, LargeTesting::hold_space_turn(test.cap(), own, 0));
+        learn_empty_blocks(test, kBytes);
+        CRUCIBLE_TEST_ASSERT(test, census().is_whole && census().slots == 1);
+        // The program fills its blocks now, and the slots end.
+        learn_full_blocks(test, kBytes);
+        alloc::AddressWord const block = take(kBytes);
+        CRUCIBLE_TEST_ASSERT(test, census().is_whole && census().slots == 1 && census().holes <= 1);
+        give(test, block, kBytes);
+        LargeTesting::end_space_turn(test.cap(), own, 0);
+    });
+    pass(test, "  each_space_learns_the_habit: PASSED\n");
+}
+
 // A program with random lengths writes one word into each block.  Its blocks start at the same pages again and again, so
 // the later steps take no page fault, and the program holds some pages alone.
 void empty_blocks_keep_their_starts(TestRunnerCtx const& test) {
@@ -1096,8 +1115,7 @@ void refused_drop_behind_a_move_keeps_the_old_runs(TestRunnerCtx const& test) {
         write_words(test, alloc::AddressWord{raw(in_slot) + kSecondPart}, 50 * kGranule, kPageBytes, 0x6b6b);
         learn_full_blocks(test, kBytes);
         std::size_t const others = alloc::process_held_memory.held().raw() - census().framed_granules * kGranule;
-        // A longer block had the slot before, so the slot tells of the frames of that one.
-        if (!::crucible::test::refuse_ranges_of(kLonger - kFirstPart)) fp::exit_now(test, kNoFilter);
+        if (!::crucible::test::refuse_ranges_of(kBytes - kFirstPart)) fp::exit_now(test, kNoFilter);
         give(test, in_slot, kBytes);
         CRUCIBLE_TEST_ASSERT(test, census().is_whole);
         CRUCIBLE_TEST_ASSERT(test,
@@ -1590,6 +1608,7 @@ void run_each_case_of_one_thread() noexcept {
     space_opens_in_pieces(test);
     refused_piece_gives_no_block(test);
     busy_space_stops_nobody(test);
+    each_space_learns_the_habit(test);
     moved_thread_takes_the_memory_that_it_freed(test);
     refused_place_counts_its_pages_again(test);
     empty_blocks_keep_their_starts(test);
