@@ -37,7 +37,7 @@ using Notes = fc::HeapArray<Note>;
 Seat seat_of(Notes& notes CRUCIBLE_LIFETIMEBOUND) noexcept;
 void seat_of(Notes&& notes) = delete("a seat of a temporary array outlives it");
 
-Note exchange_in(Notes& notes, Note&& value) noexcept {
+static Note exchange_in(Notes& notes, Note&& value) noexcept {
     Seat const seat = seat_of(notes);
     Note held = std::move(*seat.note);
     *seat.note = std::move(value);

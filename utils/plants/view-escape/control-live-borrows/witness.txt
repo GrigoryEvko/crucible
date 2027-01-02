@@ -596,6 +596,14 @@ compile bound_parts src/bound_parts.cpp must-consume=on
 flag bound_parts -freflection
 exit bound_parts pass
 
+# In the unit element_stores a store goes into an element of a View, and each read comes while the
+# stored borrow lives, or it reads an object that the store did not reach: a different array, a copy,
+# or the array after it got a new value.  A store of a number gives no borrow.  Two callees keep a
+# static run and a number, and a third one only reads its Ref.
+compile element_stores src/element_stores.cpp must-consume=on
+flag element_stores -freflection
+exit element_stores pass
+
 # In the unit two_members the owner of the View of a different member ends.  A callee that only reads
 # the object leaves each loan at its member.
 compile two_members src/two_members.cpp must-consume=on

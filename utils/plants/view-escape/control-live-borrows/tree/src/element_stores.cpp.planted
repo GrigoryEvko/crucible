@@ -1,0 +1,140 @@
+// A store of a borrow into an element of a View, where each read comes while the stored borrow lives,
+// or reads an object that the store did not reach.
+#include <foundation/core/Array.h>
+#include <foundation/core/Ref.h>
+#include <foundation/core/Region.h>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Numbers = fc::FixedArray<int, 4>;
+using View = fc::View<int const>;
+
+constexpr Numbers kNumbers{1, 2, 3, 4};
+
+struct Memo {
+    mutable View last{};
+    mutable unsigned long count = 0;
+
+    void keep(View value) const noexcept { last = value; }
+};
+struct Plain {
+    View last{};
+};
+using Memos = fc::FixedArray<Memo, 2>;
+
+unsigned long first_size(Memos const& held) noexcept { return held.at(fc::index<0>()).last.size(); }
+
+static void keep_each(fc::View<Memo const> run, View value) noexcept {
+    for (Memo const& name : run)
+        name.last = value;
+}
+
+void count_each(fc::View<Memo const> run, View value) noexcept {
+    for (Memo const& name : run)
+        name.count = value.size();
+}
+
+template <class Brand>
+unsigned long size_of_both(fc::Ref<Plain, Brand> one, View value) noexcept {
+    return one->last.size() + value.size();
+}
+
+unsigned long static_run() noexcept {
+    Memos const held{};
+    for (Memo const& name : held.view())
+        name.last = kNumbers.view();
+    return first_size(held);
+}
+
+unsigned long local_outlives_the_array() noexcept {
+    Numbers const local{};
+    Memos const held{};
+    for (Memo const& name : held.view())
+        name.last = local.view();
+    return first_size(held);
+}
+
+unsigned long read_before_the_end() noexcept {
+    Memos const held{};
+    unsigned long size = 0;
+    {
+        Numbers const local{};
+        for (Memo const& name : held.view())
+            name.keep(local.view());
+        size = first_size(held);
+    }
+    return size;
+}
+
+unsigned long read_of_a_different_array() noexcept {
+    Memos const held{};
+    Memos const other{};
+    {
+        Numbers const local{};
+        auto const run = held.view();
+        for (Memo const& name : run)
+            name.last = local.view();
+    }
+    return first_size(other);
+}
+
+unsigned long array_gets_a_new_value() noexcept {
+    Memos held{};
+    {
+        Numbers const local{};
+        for (Memo const& name : fc::as_const(held).view())
+            name.last = local.view();
+    }
+    held = Memos{};
+    return first_size(held);
+}
+
+unsigned long store_of_a_number() noexcept {
+    Memos const held{};
+    {
+        Numbers const local{};
+        for (Memo const& name : held.view())
+            name.count = local.view().size();
+    }
+    return first_size(held) + held.at(fc::index<0>()).count;
+}
+
+unsigned long store_into_a_copy() noexcept {
+    Memos const held{};
+    {
+        Numbers const local{};
+        Memos const copy = held;
+        for (Memo const& name : copy.view())
+            name.last = local.view();
+    }
+    return first_size(held);
+}
+
+unsigned long callee_keeps_a_static_run() noexcept {
+    Memos const held{};
+    keep_each(held.view(), kNumbers.view());
+    return first_size(held);
+}
+
+unsigned long callee_keeps_a_number() noexcept {
+    Memos const held{};
+    {
+        Numbers const local{};
+        count_each(held.view(), local.view());
+    }
+    return first_size(held);
+}
+
+unsigned long callee_reads_a_ref() noexcept {
+    Plain held{};
+    unsigned long size = 0;
+    {
+        Numbers const local{};
+        size = size_of_both(fc::to(held), local.view());
+    }
+    return size + held.last.size();
+}
+
+}  // namespace planted

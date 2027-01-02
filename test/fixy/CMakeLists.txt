@@ -9707,6 +9707,14 @@ fixy_neg_compile_test(neg_os_clock_elapsed_since_other_clock
   "neg_os_clock_elapsed_since_other_clock\\.cpp:[0-9]+:[0-9]+: error: cannot convert .const fixy::ClockSource<foundation::algebra::lattices::ClockSource::Boot, long unsigned int>."
   "to .const fixy::ClockSource<foundation::algebra::lattices::ClockSource::Monotonic, long unsigned int>&.")
 
+# ── The places of a talking call end after its tasks ────────────────
+#
+# run_talking_thread_tasks writes the address of each place into its task, and the
+# body stands in another unit.
+fixy_neg_compile_test(neg_os_thread_places_end_before_the_tasks
+  "neg_os_thread_places_end_before_the_tasks\\.cpp:18:[0-9]+: error: this use reads a borrow of places in tasks"
+  "neg_os_thread_places_end_before_the_tasks\\.cpp:15:[0-9]+: note: this call keeps the borrow in the object")
+
 # ── A thread-name witness comes only from mint_thread_name ──────────
 #
 # The witness was an aggregate.  Its one constructor is private now, the

@@ -1713,6 +1713,59 @@ error bound_parts src/bound_parts.cpp:58 | this use reads a borrow of own in vie
 error bound_parts src/bound_parts.cpp:65 | this use reads a borrow of items in view after a call of planted::take_items with a temporary
 error bound_parts src/bound_parts.cpp:78 | this use reads a borrow of other in two after a call of planted::take_items with a temporary
 
+# In the unit element_stores a store goes into an object that a borrow names, and the object behind
+# that borrow is read after the end of the stored one.  The function stores through a loop over a View
+# (64, 75), at() (85), get() (94), the name of an element (105), a member of a member (115) and a View of
+# one of two arrays (126).  A callee stores through a View (135, 200), a Ref (144, 191), a const object
+# (153) and an element (182).  A const member function stores into a mutable member (163, 172).  The loop
+# also runs over a HeapArray (210), a FixedList (220), a window (230), a copy of the View (242) and
+# inside of a loop (254).  The class behind a Box is complete only after the first call that asks for it (276).
+compile element_stores src/element_stores.cpp must-consume=on
+flag element_stores -freflection
+exit element_stores fail
+finding element_stores view-escape stale-borrow src/element_stores.cpp:64:23 | borrow of local in held after the end of the scope of local
+finding element_stores view-escape stale-borrow src/element_stores.cpp:75:23 | borrow of local in held after the end of the scope of local
+finding element_stores view-escape stale-borrow src/element_stores.cpp:85:23 | borrow of local in held after the end of the scope of local
+finding element_stores view-escape stale-borrow src/element_stores.cpp:94:23 | borrow of local in held after the end of the scope of local
+finding element_stores view-escape stale-borrow src/element_stores.cpp:105:23 | borrow of local in held after the end of the scope of local
+finding element_stores view-escape stale-borrow src/element_stores.cpp:115:12 | borrow of local in held after the end of the scope of local
+finding element_stores view-escape stale-borrow src/element_stores.cpp:126:23 | borrow of local in other after the end of the scope of local
+finding element_stores view-escape stale-borrow src/element_stores.cpp:135:23 | borrow of local in held after the end of the scope of local
+finding element_stores view-escape stale-borrow src/element_stores.cpp:144:12 | borrow of local in held after the end of the scope of local
+finding element_stores view-escape stale-borrow src/element_stores.cpp:153:12 | borrow of local in held after the end of the scope of local
+finding element_stores view-escape stale-borrow src/element_stores.cpp:163:23 | borrow of local in held after the end of the scope of local
+finding element_stores view-escape stale-borrow src/element_stores.cpp:172:12 | borrow of local in held after the end of the scope of local
+finding element_stores view-escape stale-borrow src/element_stores.cpp:182:23 | borrow of local in held after the end of the scope of local
+finding element_stores view-escape stale-borrow src/element_stores.cpp:191:12 | borrow of local in held after the end of the scope of local
+finding element_stores view-escape stale-borrow src/element_stores.cpp:200:23 | borrow of local in held after the end of the scope of local
+finding element_stores view-escape stale-borrow src/element_stores.cpp:210:25 | borrow of local in held after the end of the scope of local
+finding element_stores view-escape stale-borrow src/element_stores.cpp:220:25 | borrow of local in held after the end of the scope of local
+finding element_stores view-escape stale-borrow src/element_stores.cpp:230:23 | borrow of local in held after the end of the scope of local
+finding element_stores view-escape stale-borrow src/element_stores.cpp:242:23 | borrow of local in held after the end of the scope of local
+finding element_stores view-escape stale-borrow src/element_stores.cpp:254:23 | borrow of local in held after the end of the scope of local
+finding element_stores view-escape stale-borrow src/element_stores.cpp:276:12 | borrow of local in held after the end of the scope of local
+error element_stores src/element_stores.cpp:64 | this use reads a borrow of local in held after the end of the scope of local
+error element_stores src/element_stores.cpp:75 | this use reads a borrow of local in held after the end of the scope of local
+error element_stores src/element_stores.cpp:85 | this use reads a borrow of local in held after the end of the scope of local
+error element_stores src/element_stores.cpp:94 | this use reads a borrow of local in held after the end of the scope of local
+error element_stores src/element_stores.cpp:105 | this use reads a borrow of local in held after the end of the scope of local
+error element_stores src/element_stores.cpp:115 | this use reads a borrow of local in held after the end of the scope of local
+error element_stores src/element_stores.cpp:126 | this use reads a borrow of local in other after the end of the scope of local
+error element_stores src/element_stores.cpp:135 | this use reads a borrow of local in held after the end of the scope of local
+error element_stores src/element_stores.cpp:144 | this use reads a borrow of local in held after the end of the scope of local
+error element_stores src/element_stores.cpp:153 | this use reads a borrow of local in held after the end of the scope of local
+error element_stores src/element_stores.cpp:163 | this use reads a borrow of local in held after the end of the scope of local
+error element_stores src/element_stores.cpp:172 | this use reads a borrow of local in held after the end of the scope of local
+error element_stores src/element_stores.cpp:182 | this use reads a borrow of local in held after the end of the scope of local
+error element_stores src/element_stores.cpp:191 | this use reads a borrow of local in held after the end of the scope of local
+error element_stores src/element_stores.cpp:200 | this use reads a borrow of local in held after the end of the scope of local
+error element_stores src/element_stores.cpp:210 | this use reads a borrow of local in held after the end of the scope of local
+error element_stores src/element_stores.cpp:220 | this use reads a borrow of local in held after the end of the scope of local
+error element_stores src/element_stores.cpp:230 | this use reads a borrow of local in held after the end of the scope of local
+error element_stores src/element_stores.cpp:242 | this use reads a borrow of local in held after the end of the scope of local
+error element_stores src/element_stores.cpp:254 | this use reads a borrow of local in held after the end of the scope of local
+error element_stores src/element_stores.cpp:276 | this use reads a borrow of local in held after the end of the scope of local
+
 # In the unit two_members the code reads the View of one member after the end of its owner: of an
 # initializer (37), of a store (46) and of a copy (55).  A door also gives a reference to the View
 # that its object holds (63).  A member of a base (81), a callee (90) and a closure (100) that write

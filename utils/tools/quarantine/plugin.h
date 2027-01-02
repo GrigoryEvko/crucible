@@ -2365,6 +2365,9 @@ bool names_process_objects(tree type);
 // data bytes and no object of the program.  gives_place_for_writing() is true when a const
 // object of TYPE can give a place that the code can write (gives_writable_place).
 bool holds_borrow(tree type);
+// True when a const object of TYPE can keep a borrow that the code stores in it: a mutable
+// member holds one, at each depth (holds_mutable_borrow of escape.cpp).
+bool keeps_borrow_behind_const(tree type);
 OwnedPositions held_owner_arguments(tree type);
 bool is_borrow_class(tree type);
 bool is_unique_borrow_class(tree type);

@@ -79,7 +79,7 @@ unsigned long store_in_a_local_list(View first) noexcept {
     return list.size();
 }
 
-unsigned long call_each_template(View& out, Notes& notes, View value) noexcept {
+unsigned long call_each_template(View& out, Notes& notes, View value CRUCIBLE_LIFETIMEBOUND) noexcept {
     store_a_view_of_the_caller(fc::to(out), value);
     return store_in_a_copy(fc::to(notes));
 }

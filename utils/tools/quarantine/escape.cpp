@@ -3532,8 +3532,9 @@ tree find_unstatic_address(tree* node, int* walk_subtrees, void*) {
 // member by value, at each depth, also through the element of an array and
 // through a type argument that an owner of the base holds.  A store through
 // such a member changes a const object (the statics).  VISITED holds each
-// class that the walk read, so a class is read one time.  The walk at the
-// bound of its stack fails closed.  Complexity: linear in the classes and the
+// class that the walk read, so a class is read one time.  A class that is not
+// complete counts as an unread part, so the check waits for the end of the unit.
+// The walk at the bound of its stack fails closed.  Complexity: linear in the classes and the
 // members that the type reaches, plus the walk of each mutable member.
 bool holds_mutable_borrow(tree type, ReadClasses& visited, int depth) {
     while (type != NULL_TREE && TREE_CODE(type) == ARRAY_TYPE) {
@@ -3546,7 +3547,11 @@ bool holds_mutable_borrow(tree type, ReadClasses& visited, int depth) {
         return true;
     }
     type = TYPE_MAIN_VARIANT(type);
-    if (!COMPLETE_TYPE_P(type) || !visited.insert(type).second) {
+    if (!COMPLETE_TYPE_P(type)) {
+        ++unread_parts;
+        return false;
+    }
+    if (!visited.insert(type).second) {
         return false;
     }
     bool is_held = false;
@@ -3582,6 +3587,28 @@ bool has_static_constant_initializer(tree decl) {
 void note_body_store(location_t location) { body_stores.insert(location); }
 
 bool holds_borrow(tree type) { return can_hold_borrow(type); }
+
+// The memory keeps the answer of a walk that read each class that TYPE reaches.  A class that is
+// complete only later can hold a borrow, so its walk runs again, and the body that asks waits for
+// the end of the unit (unread_parts).
+bool keeps_borrow_behind_const(tree type) {
+    static std::unordered_map<unsigned, bool> answers;
+    if (type == NULL_TREE || !TYPE_P(type)) {
+        return false;
+    }
+    type = TYPE_MAIN_VARIANT(type);
+    auto const found = answers.find(TYPE_UID(type));
+    if (found != answers.end()) {
+        return found->second;
+    }
+    unsigned const unread = unread_parts;
+    ReadClasses visited;
+    bool const is_kept = holds_mutable_borrow(type, visited, 0);
+    if (unread_parts == unread) {
+        answers.emplace(TYPE_UID(type), is_kept);
+    }
+    return is_kept;
+}
 
 bool names_process_objects(tree type) {
     return names_static_storage(type) || (is_borrow_class(type) && names_static_brand(type));

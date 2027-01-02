@@ -470,7 +470,8 @@
 // Stores of a borrow
 //     A call can store a borrow of one argument in the object of a different
 //     argument: a setter of a holder, or an out argument.  The walk of each body
-//     records the effect: for a parameter by a reference or a pointer, this too,
+//     records the effect: for a parameter by a reference or a pointer, this too, and for
+//     a parameter of a borrow class, as a Ref or a View,
 //     the parameters whose borrows the body stores in its object, and the steps,
 //     the calls that pass the two on.  A stored value names the parameters that the
 //     loans of a result name: a call carries a borrow of each argument that the
@@ -491,6 +492,16 @@
 //     (fail closed).  A later call only takes a finding away, and only with a proof for the
 //     whole chain.  The units carried_stores, far_chains and chain_numbers of the plant
 //     plant-stale-borrows and carried_stores of the control control-live-borrows pin these forms.
+//     A store can go into an object that a borrow names: an element of a View, the target
+//     of a Ref, or the object of a name that comes out of one of them, as the element of a
+//     range loop.  Then each local that this borrow can name holds the stored borrow too
+//     (lenders_behind), and an object of the caller gives the effect of its parameter.  The
+//     walk does not know which element gets the value, so the local keeps its other loans
+//     until it gets a new value as a whole (fail closed).  An object behind const is a holder
+//     when a mutable member of it can keep a borrow (holder_class).  A closure that stores
+//     into such a member is no holder (fail open).
+//     The units element_stores of the plant plant-stale-borrows and of the control
+//     control-live-borrows pin these forms.
 //     A local that a call fills counts as a holder of the parameters too, because
 //     the body can store that local in the object of its caller.  In
 //         Keeper local{}; local.keep(block); inner_ = local;
@@ -4841,6 +4852,93 @@ private:
         }
     }
 
+    // A store of VALUE, of the class TYPE with the loans LOANS, into one of LENDERS, the objects that the
+    // borrow in front of the store can name (lenders_behind), such as the array behind an element of a
+    // View.  The walk does not know which one gets the value, so each local of them holds the loans too,
+    // and it keeps its other loans, also after a store of a different value (fail closed).
+    // Complexity: the lenders times the loans of the value.
+    void store_behind_borrow(const std::vector<int>& lenders, tree value, tree type, const std::vector<int>& loans) {
+        for (int const lender : lenders) {
+            tree const root = lender != kNoPlace ? places_.root_decl(lender) : NULL_TREE;
+            if (root == NULL_TREE) {
+                continue;
+            }
+            if (is_object_of_caller(lender)) {
+                note_stored(lender, value, type);
+            } else if (!loans.empty() && VAR_P(root) && !DECL_HAS_VALUE_EXPR_P(root) && !TREE_STATIC(root)
+                       && !places_.has_dereference(lender) && holds_borrow(TREE_TYPE(root))) {
+                add_indices(state_.loans[static_cast<int>(DECL_UID(root))], loans);
+            }
+        }
+    }
+
+    // Adds the loans that the local DECL holds to INTO.
+    void add_loans_of_local(std::vector<int>& into, tree decl) const {
+        if (decl == NULL_TREE || !VAR_P(decl)) {
+            return;
+        }
+        auto const held = state_.loans.find(static_cast<int>(DECL_UID(decl)));
+        if (held != state_.loans.end()) {
+            add_indices(into, held->second);
+        }
+    }
+
+    // The places of the objects that the borrow in front of the member TARGET at PLACE can name.  Three
+    // values can hold that borrow: the local at the root of PLACE, the local reference or pointer that
+    // the expression starts with, and a call or a temporary, as at() of a View and the Ref that get()
+    // gives.  READ has the loans of the last ones, which the walk read at TARGET (loans_at).  A second
+    // reading would come after the moves of the value, and it would make new loans.
+    // Such a value can also hold the borrows that its object holds, as a list of Views does.  So only
+    // a place whose class can own the object in front counts.
+    std::vector<int> lenders_behind(tree target, int place, const std::vector<int>& read) const {
+        std::vector<int> behind = read;
+        if (place != kNoPlace && places_.has_dereference(place)) {
+            add_loans_of_local(behind, places_.root_decl(place));
+        }
+        // The steps that stay in the bytes of the object in front, and then those to its borrow.
+        auto const is_own_step = [](tree node) {
+            return TREE_CODE(node) == ADDR_EXPR || TREE_CODE(node) == COMPONENT_REF || TREE_CODE(node) == ARRAY_REF;
+        };
+        tree object = strip_value(target);
+        int depth = 0;
+        for (; object != NULL_TREE && depth < kTypeDepth && is_own_step(object); ++depth) {
+            object = strip_value(TREE_OPERAND(object, 0));
+        }
+        tree front = object != NULL_TREE ? TREE_TYPE(object) : NULL_TREE;
+        if (front != NULL_TREE && is_indirect_type(front)) {
+            front = TREE_TYPE(front);
+        }
+        for (; object != NULL_TREE && depth < kTypeDepth && (is_own_step(object) || TREE_CODE(object) == INDIRECT_REF);
+             ++depth) {
+            object = strip_value(TREE_OPERAND(object, 0));
+        }
+        if (object != NULL_TREE && VAR_P(object) && is_indirect_type(TREE_TYPE(object))) {
+            add_loans_of_local(behind, object);
+        }
+        return places_that_own(behind, front);
+    }
+
+    // The places of LOANS whose class can own an object of the class OBJECT.  The object behind a borrow
+    // class, as the one that a View parameter names, has the class of the target.  A place with no known
+    // class counts (fail closed).
+    std::vector<int> places_that_own(const std::vector<int>& loans, tree object) const {
+        std::vector<int> found;
+        for (int const loan : loans) {
+            int const place = loans_[loan].place;
+            if (place == kNoPlace || is_assumed(loan)) {
+                continue;
+            }
+            tree owner = places_.type(place);
+            if (owner == NULL_TREE && places_.kind(place) == StepKind::dereference) {
+                owner = borrow_target(places_.type(places_.parent(place)));
+            }
+            if (owner == NULL_TREE || object == NULL_TREE || can_own_object(owner, object)) {
+                add_index(found, place);
+            }
+        }
+        return found;
+    }
+
     // The local whose bytes hold the object of a member store: NODE itself, or the
     // object that holds NODE as a member or a base at some depth.  A step through a
     // pointer or a reference leaves the bytes of the local, so it gives no local.
@@ -5167,12 +5265,23 @@ private:
         return TREE_CODE(root) == PARM_DECL && is_indirect_type(TREE_TYPE(root)) ? index : -1;
     }
 
+    // The index of the parameter that names the object at PLACE for a store, or -1: a holder
+    // (holder_parameter), or a parameter of a borrow class by value, as a Ref or a View.  The caller
+    // has the object of such a borrow, so a store into it lasts after the body (the stores).
+    int keeper_parameter(int place) const {
+        int const index = parameter_index(place);
+        bool const is_behind_borrow = index >= 0 && places_.has_dereference(place)
+                                   && TREE_CODE(places_.root_decl(place)) == PARM_DECL
+                                   && borrow_target(TREE_TYPE(places_.root_decl(place))) != NULL_TREE;
+        return is_behind_borrow ? index : holder_parameter(place);
+    }
+
     // The body stores VALUE, of a TYPE that holds a borrow, in the object at PLACE.
     // When that object is of the caller, the effect on its parameter keeps each
     // other parameter whose borrow VALUE holds, and each step that a local of VALUE
     // keeps (the stores).  Complexity: linear in the nodes of VALUE.
     void note_stored(int place, tree value, tree type) {
-        int const holder = holder_parameter(place);
+        int const holder = keeper_parameter(place);
         if (holder < 0 || value == NULL_TREE || type == NULL_TREE || !holds_borrow(type)) {
             return;
         }
@@ -5261,16 +5370,9 @@ private:
     }
 
     // True for an object that outlives the frame because the caller has it: behind a
-    // parameter by a reference or a pointer, or behind a parameter of a class that names
-    // one object, as a Ref.
-    bool is_object_of_caller(int place) const {
-        if (holder_parameter(place) >= 0) {
-            return true;
-        }
-        tree const root = place != kNoPlace ? places_.root_decl(place) : NULL_TREE;
-        return root != NULL_TREE && TREE_CODE(root) == PARM_DECL && places_.has_dereference(place)
-            && names_one_object(TREE_TYPE(root));
-    }
+    // parameter by a reference or a pointer, or behind a parameter of a borrow class, as a
+    // Ref or a View.
+    bool is_object_of_caller(int place) const { return keeper_parameter(place) >= 0; }
 
     // True for a part of an object that ends with the frame: a local of automatic storage,
     // a temporary or a parameter by value, through no pointer and no borrow.
@@ -5701,7 +5803,7 @@ private:
     // stores a borrow of a different parameter (the stores of a borrow).  In the body
     // of a closure the effect on the capture keeps the step too.
     void add_store_steps(int place, const std::set<StoreStep>& steps) {
-        int const holder = holder_parameter(place);
+        int const holder = keeper_parameter(place);
         for (const StoreStep& step : steps) {
             if (step.source != holder) {
                 reading_.effects[parameter_key(function_, holder)].stores.steps.insert(
@@ -9176,6 +9278,11 @@ private:
             store_local(stripped, value);
         } else if (TREE_CODE(stripped) == COMPONENT_REF) {
             store_member(stripped, value);
+            bool const is_behind = place == kNoPlace || places_.has_dereference(place);
+            if (is_behind && holds_borrow(TREE_TYPE(target))) {
+                store_behind_borrow(lenders_behind(stripped, place, loans_at(stripped)), value, TREE_TYPE(target),
+                                    loans_of_value(value));
+            }
         } else if (TREE_CODE(stripped) == INDIRECT_REF
                    && place_through_pointer(TREE_OPERAND(stripped, 0)) != kNoPlace) {
             store_through_pointer(place, loans_of_value(value));
@@ -11453,6 +11560,42 @@ private:
             && holds_borrow(argument.held);
     }
 
+    // The class of the object that the callee can write through ARGUMENT, when that object can keep a
+    // borrow, or null (the stores of a borrow).  A reference and a pointer name the object, and so does a
+    // borrow class by value, as a Ref or a View.  An object behind const keeps a borrow only in a
+    // mutable member (keeps_borrow_behind_const), as holder_class of escape.cpp reads it.
+    static tree holder_class(const Argument& argument) {
+        if (argument.parameter == NULL_TREE || argument.is_closure) {
+            return NULL_TREE;
+        }
+        bool const is_indirect = is_indirect_type(argument.parameter);
+        tree const held = is_indirect ? argument.held : borrow_target(argument.parameter);
+        if ((is_indirect && argument.is_rvalue) || held == NULL_TREE || !holds_borrow(held)) {
+            return NULL_TREE;
+        }
+        bool const is_const = is_indirect ? is_const_target(argument.parameter) : TYPE_READONLY(held) != 0;
+        return is_const && !keeps_borrow_behind_const(held) ? NULL_TREE : held;
+    }
+
+    // The places of the objects that the callee can write through ARGUMENT, which holder_class
+    // admits.  An element of a View stands behind a local, and the objects are then those that the
+    // borrow in front of the element can name (lenders_behind).
+    std::vector<int> holder_places(const Argument& argument) {
+        if (!is_indirect_type(argument.parameter)) {
+            return places_that_own(argument.loans, borrow_target(argument.parameter));
+        }
+        std::vector<int> found;
+        for (int const place : argument.places) {
+            bool const is_behind_local = places_.has_dereference(place) && VAR_P(places_.root_decl(place));
+            if (is_behind_local) {
+                add_indices(found, lenders_behind(argument.node, place, argument.loans));
+            } else {
+                add_index(found, place);
+            }
+        }
+        return found;
+    }
+
     // True when CRUCIBLE_LIFETIMEBOUND marks the parameter at INDEX of CALLEE.
     static bool is_marked_argument(tree callee, std::size_t index) {
         tree const function = DECL_CLONED_FUNCTION_P(callee) ? DECL_CLONED_FUNCTION(callee) : callee;
@@ -11554,10 +11697,12 @@ private:
         }
         for (std::size_t holder = 0; holder < arguments.size(); ++holder) {
             const Argument& kept = arguments[holder];
-            if (!is_holder_argument(kept)) {
+            tree const held = holder_class(kept);
+            if (held == NULL_TREE) {
                 continue;
             }
-            Taking const taking = taking_of_parameter(facts.callee, holder, kept.held);
+            std::vector<int> const holders = holder_places(kept);
+            Taking const taking = taking_of_parameter(facts.callee, holder, held);
             for (std::size_t source = 0; source < arguments.size(); ++source) {
                 const Argument& given = arguments[source];
                 if (source == holder || given.parameter == NULL_TREE) {
@@ -11574,20 +11719,18 @@ private:
                 // by the route of the holder.
                 std::set<StoreStep> const steps =
                     given.is_closure ? std::set<StoreStep>{} : store_steps_of(given, call);
-                for (int place : kept.places) {
+                for (int place : holders) {
                     if (is_guessed_from_copy(kept, place)) {
                         continue;
                     }
                     if (is_object_of_caller(place)) {
                         std::vector<int> const lent =
-                            loans_of_argument(given.node, given.parameter, kept.held, false, -1, false);
+                            loans_of_argument(given.node, given.parameter, held, false, -1, false);
                         note_frame_stores(place, loans_into(kept, place, lent), given, call);
-                        if (holder_parameter(place) >= 0) {
-                            add_store_steps(place, steps);
-                            note_sibling_borrows(place, lent, call);
-                        }
+                        add_store_steps(place, steps);
+                        note_sibling_borrows(place, lent, call);
                     } else if (!places_.has_dereference(place) && VAR_P(places_.root_decl(place))) {
-                        give_stored_loans(place, given, kept.held, call);
+                        give_stored_loans(place, given, held, call);
                         if (!steps.empty()) {
                             store_steps_[DECL_UID(places_.root_decl(place))].insert(steps.begin(), steps.end());
                         }
@@ -11653,7 +11796,7 @@ private:
     // steps.
     void keep_closure_store(int place, const std::vector<int>& lent, const std::set<StoreStep>& steps,
                             const StoreCall& call) {
-        if (holder_parameter(place) >= 0) {
+        if (keeper_parameter(place) >= 0) {
             add_store_steps(place, steps);
             note_sibling_borrows(place, lent, call);
         } else if (!places_.has_dereference(place) && VAR_P(places_.root_decl(place))) {
@@ -11776,10 +11919,20 @@ private:
     // kept = 1 writes a number beside a View, so the local keeps its loans too.  A
     // member keeps the loans of the other members.
     void store_assigned_object(const CallFacts& facts, const std::vector<Argument>& arguments) {
-        if (arguments.size() != 2 || arguments[0].places.empty()) {
+        if (arguments.size() != 2) {
             return;
         }
-        int const place = arguments[0].places[0];
+        int const place = arguments[0].places.empty() ? kNoPlace : arguments[0].places[0];
+        bool const is_borrowed_target = place == kNoPlace || places_.has_dereference(place);
+        if (is_borrowed_target && arguments[0].held != NULL_TREE && holds_borrow(arguments[0].held)) {
+            std::vector<int> given = arguments[1].loans;
+            add_indices(given, arguments[1].assumed);
+            store_behind_borrow(lenders_behind(arguments[0].node, place, arguments[0].loans), arguments[1].node,
+                                arguments[0].held, given);
+        }
+        if (place == kNoPlace) {
+            return;
+        }
         // A copy of the object behind the reference that a call gives has the borrows in this object.  It is no
         // borrow of a lender that has no storage for its target (is_bare_lender).
         tree const source = strip_value(arguments[1].node);

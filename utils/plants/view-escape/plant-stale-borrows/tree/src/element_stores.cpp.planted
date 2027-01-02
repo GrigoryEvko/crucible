@@ -1,0 +1,279 @@
+// A store of a borrow into an object that another borrow names, such as an element of a View.  The
+// object behind that borrow holds the stored one, so a read of it after the end of the scope of local
+// reads dead storage.  The store stands in the function itself, or in a callee.
+#include <foundation/core/Array.h>
+#include <foundation/core/List.h>
+#include <foundation/core/Ref.h>
+#include <foundation/core/Region.h>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Numbers = fc::FixedArray<int, 4>;
+using View = fc::View<int const>;
+
+struct Memo {
+    mutable View last{};
+
+    void keep(View value) const noexcept { last = value; }
+};
+struct Plain {
+    View last{};
+};
+struct Outer {
+    Memo inner{};
+};
+using Memos = fc::FixedArray<Memo, 2>;
+
+unsigned long first_size(Memos const& held) noexcept { return held.at(fc::index<0>()).last.size(); }
+
+static void keep_each(fc::View<Memo const> run, View value) noexcept {
+    for (Memo const& name : run)
+        name.last = value;
+}
+
+template <class Brand>
+void keep_one(fc::Ref<Plain, Brand> one, View value) noexcept {
+    one->last = value;
+}
+
+template <class Brand>
+void keep_memo(fc::Ref<Memo const, Brand> one, View value) noexcept {
+    one->last = value;
+}
+
+static void keep_const(Memo const& one, View value) noexcept { one.last = value; }
+
+static void keep_first(fc::View<Memo const, 2> run, View value) noexcept { run.at(fc::index<0>()).last = value; }
+
+unsigned long size_of_each(fc::View<Memo const> run) noexcept {
+    unsigned long size = 0;
+    for (Memo const& name : run)
+        size += name.last.size();
+    return size;
+}
+
+unsigned long loop_over_a_view() noexcept {
+    Memos const held{};
+    {
+        Numbers const local{};
+        for (Memo const& name : held.view())
+            name.last = local.view();
+    }
+    return first_size(held);
+}
+
+unsigned long loop_over_a_named_view() noexcept {
+    Memos const held{};
+    {
+        Numbers const local{};
+        auto const run = held.view();
+        for (Memo const& name : run)
+            name.last = local.view();
+    }
+    return first_size(held);
+}
+
+unsigned long element_of_a_named_view() noexcept {
+    Memos const held{};
+    {
+        Numbers const local{};
+        auto const run = held.view();
+        run.at(fc::index<1>()).last = local.view();
+    }
+    return first_size(held);
+}
+
+unsigned long element_by_a_run_time_index() noexcept {
+    Memos const held{};
+    {
+        Numbers const local{};
+        (*held.view().get(0).expect("the array has two elements")).last = local.view();
+    }
+    return first_size(held);
+}
+
+unsigned long name_of_an_element() noexcept {
+    Memos const held{};
+    {
+        Numbers const local{};
+        auto const run = held.view();
+        Memo const& name = *run.get(0).expect("the array has two elements");
+        name.last = local.view();
+    }
+    return first_size(held);
+}
+
+unsigned long member_of_a_member() noexcept {
+    fc::FixedArray<Outer, 2> const held{};
+    {
+        Numbers const local{};
+        for (Outer const& name : held.view())
+            name.inner.last = local.view();
+    }
+    return held.at(fc::index<0>()).inner.last.size();
+}
+
+unsigned long one_of_two_arrays(bool is_first) noexcept {
+    Memos const held{};
+    Memos const other{};
+    {
+        Numbers const local{};
+        auto const run = is_first ? held.view() : other.view();
+        run.at(fc::index<0>()).last = local.view();
+    }
+    return first_size(other);
+}
+
+unsigned long callee_takes_a_view() noexcept {
+    Memos const held{};
+    {
+        Numbers const local{};
+        keep_each(held.view(), local.view());
+    }
+    return first_size(held);
+}
+
+unsigned long callee_takes_a_ref() noexcept {
+    Plain held{};
+    {
+        Numbers const local{};
+        keep_one(fc::to(held), local.view());
+    }
+    return held.last.size();
+}
+
+unsigned long callee_takes_a_const_object() noexcept {
+    Memo const held{};
+    {
+        Numbers const local{};
+        keep_const(held, local.view());
+    }
+    return held.last.size();
+}
+
+unsigned long member_function_of_an_element() noexcept {
+    Memos const held{};
+    {
+        Numbers const local{};
+        for (Memo const& name : held.view())
+            name.keep(local.view());
+    }
+    return first_size(held);
+}
+
+unsigned long member_function_of_a_const_object() noexcept {
+    Memo const held{};
+    {
+        Numbers const local{};
+        held.keep(local.view());
+    }
+    return held.last.size();
+}
+
+unsigned long callee_takes_an_element() noexcept {
+    Memos const held{};
+    {
+        Numbers const local{};
+        for (Memo const& name : held.view())
+            keep_const(name, local.view());
+    }
+    return first_size(held);
+}
+
+unsigned long callee_takes_a_ref_to_const() noexcept {
+    Memo const held{};
+    {
+        Numbers const local{};
+        keep_memo(fc::to(held), local.view());
+    }
+    return held.last.size();
+}
+
+unsigned long callee_takes_a_view_of_fixed_count() noexcept {
+    Memos const held{};
+    {
+        Numbers const local{};
+        keep_first(held.view(), local.view());
+    }
+    return first_size(held);
+}
+
+unsigned long loop_over_a_heap_array() noexcept {
+    fc::HeapArray<Memo> const held{};
+    {
+        Numbers const local{};
+        for (Memo const& name : held.view())
+            name.last = local.view();
+    }
+    return size_of_each(held.view());
+}
+
+unsigned long loop_over_a_list() noexcept {
+    fc::FixedList<Memo, 2> const held{};
+    {
+        Numbers const local{};
+        for (Memo const& name : held.view())
+            name.last = local.view();
+    }
+    return size_of_each(held.view());
+}
+
+unsigned long loop_over_a_window() noexcept {
+    Memos const held{};
+    {
+        Numbers const local{};
+        for (Memo const& name : held.view().window(0, 1).expect("the array has two elements"))
+            name.last = local.view();
+    }
+    return first_size(held);
+}
+
+unsigned long loop_over_a_copy_of_the_view() noexcept {
+    Memos const held{};
+    {
+        Numbers const local{};
+        auto const run = held.view();
+        auto const copy = run;
+        for (Memo const& name : copy)
+            name.last = local.view();
+    }
+    return first_size(held);
+}
+
+unsigned long loop_inside_of_a_loop() noexcept {
+    Memos const held{};
+    {
+        Numbers const local{};
+        for (int turn = 0; turn < 2; ++turn) {
+            for (Memo const& name : held.view())
+                name.last = local.view();
+        }
+    }
+    return first_size(held);
+}
+
+// The first call that takes a Front comes before the class behind its Box is complete.
+struct LateMemo;
+struct Front {
+    fc::Box<LateMemo> memo;
+};
+void look(Front const& front, View value) noexcept;
+void look_early(Front const& front, View value) noexcept { look(front, value); }
+
+struct LateMemo {
+    mutable View last{};
+};
+static void keep_behind_a_box(Front const& front, View value) noexcept { front.memo->last = value; }
+
+unsigned long store_into_a_class_that_is_complete_late(fc::Alloc alloc) noexcept {
+    Front const held{fc::mint_box<LateMemo>(alloc)};
+    {
+        Numbers const local{};
+        keep_behind_a_box(held, local.view());
+    }
+    return held.memo->last.size();
+}
+
+}  // namespace planted
