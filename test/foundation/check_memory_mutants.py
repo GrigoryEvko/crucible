@@ -465,7 +465,8 @@ def compile_row(entry, row: Row, check: str, copies: Path, obj: Path) -> None:
 def link_program(build: Path, entry, obj: Path, program: Path) -> None:
     """Link the program of the harness with the libraries of the build and their sanitizers.
 
-    The libraries need each other, so they stand in one group.
+    The libraries need each other, so they stand in one group.  The program loads the sanitizer libraries of the
+    compiler from their folder, because the host can have none, or the ones of a different compiler.
 
     Raises:
         RuntimeError: If the program does not link
@@ -474,7 +475,10 @@ def link_program(build: Path, entry, obj: Path, program: Path) -> None:
     compiler = next(word for word in arguments if Path(word).name.startswith("g++"))
     sanitizers = [word for word in arguments if word.startswith(SANITIZER_WORD)]
     libraries = [str(build / f"lib{name}.a") for name in ("fixy", "foundation", "foundation_memory")]
-    words = [compiler, *sanitizers, str(obj), "-Wl,--start-group", *libraries, "-Wl,--end-group", "-o", str(program)]
+    named = subprocess.run([compiler, "-print-file-name=libasan.so"], capture_output=True, text=True, check=True)
+    runtime = f"-Wl,-rpath,{Path(named.stdout.strip()).parent}"
+    group = ["-Wl,--start-group", *libraries, "-Wl,--end-group"]
+    words = [compiler, *sanitizers, str(obj), *group, runtime, "-o", str(program)]
     done = subprocess.run(words, capture_output=True, text=True, check=False)
     if done.returncode != 0:
         raise RuntimeError(f"the program of the harness does not link:\n{done.stderr[-4000:]}")
