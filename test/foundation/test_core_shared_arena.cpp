@@ -18,7 +18,9 @@
 
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
+#include <fixy/os/GrantKey.h>
 #include <fixy/os/Process.h>
+#include <fixy/os/Sched.h>
 #include <fixy/os/ThreadTasks.h>
 
 #include "limited_child.h"
@@ -454,13 +456,26 @@ template <class Body>
     return fc::some(calls);
 }
 
+// Keeps the calling thread and its later children on the CPU on which it runs.
+void pin_to_one_cpu() noexcept {
+    namespace sc = ::fixy::atom::syscall;
+    ::fixy::sched::apply_affinity_to_cpu(kBg, ::fixy::mint_grant_key<sc::SyscallId::sched_getaffinity>(kBg),
+                                         ::fixy::mint_grant_key<sc::SyscallId::sched_setaffinity>(kBg),
+                                         ::fixy::sched::read_current_cpu(kBg).expect("the kernel gives the CPU"))
+        .expect("the thread can use the CPU on which it runs")
+        .keep();
+}
+
 // The end of an arena of 16 MiB makes no system call.  One child leaves the last share open at its exit,
-// and one ends it before.  A third child makes one call more, which the count sees.
+// and one ends it before.  A third child makes one call more, which the count sees.  Each child stays on one CPU,
+// because the first large block of a thread on another memory node makes some calls for the space of that node
+// (foundation/alloc/LargeBlocks.h).
 void test_end_makes_no_system_call(TestRunnerCtx const& test) {
     if constexpr (kHasSanitizer) {
         pass(test, "  end_makes_no_system_call: [skipped] the sanitizer has an allocator of its own\n");
         return;
     }
+    pin_to_one_cpu();
     auto const fill = []() noexcept {
         Kernels kernels = make_kernels();
         auto last = kernels.make<LargeKernel const>(kAlloc);
