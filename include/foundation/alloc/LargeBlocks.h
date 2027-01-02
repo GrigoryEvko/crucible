@@ -15,12 +15,14 @@
 //                           outside of the spaces, and the block back to its space
 //     blocks.run_of_address(first)
 //                           the run of the live block that starts at the address, or the empty run
-//     blocks.keep(run), blocks.take_kept(run)
+//     blocks.keep(run), blocks.take_kept(run), blocks.take_kept_zeroed(run, bytes)
 //                           a block that a thread keeps for its next take, and its address at that take (the kept
 //                           block of foundation/alloc/AmbientBlock.h)
 //     blocks.try_give_address(first), blocks.holds(first)
 //                           the same for a caller that knows only the address: false when no block starts there.
 //                           And true for an address inside of the spaces
+//     blocks.move_free_pages(target, place)
+//                           moves the pages of free granules into a chunk with no page (the frames for a chunk)
 //     blocks.purge_old(writer), blocks.flip(writer)
 //                           one bounded step of the purge, and the end of its period
 //     blocks.census(), blocks.is_open()
@@ -69,6 +71,24 @@
 //   Each granule counts as held memory from the take that can write it to the call that gives its frame back
 //   (foundation/alloc/HeldMemory.h).
 //
+// Frames for a chunk
+//   A program can free its large blocks and then take many small ones.  The purge returns the frames of the free granules
+//   after some seconds, and until then the process would hold them beside the new frames of the small blocks.  So a chunk
+//   of the small blocks that has no page asks for the pages of 2 MiB of free granules first.  One call of the kernel
+//   moves them, and it copies no byte.  The chunk then needs no page fault, so the small blocks also get their memory
+//   faster than from the kernel.
+//   The take of the small block asks only the spaces of its node, and it waits for no turn there.  A space answers only
+//   while more than half of it is free (the frames for a chunk of foundation/alloc/LargeSpace.h).  With no free place of
+//   2 MiB, the chunk gets its pages from the kernel as before.
+//   No other thread reaches the two ranges during the call.  The granules are a live block of the calling thread, so no
+//   take, no join and no step of the purge uses them, and the chunk has no slab yet.  The kernel does the move under its
+//   lock of the address space, so a fork sees it whole or not at all.  In a child of a fork before the granules come back,
+//   they stay a block that nobody gives.
+//   The next large block on these granules meets the page faults that the chunk did not have, so a move adds no page fault
+//   to a program but the one of its mark (foundation/os/PlaceMark.h).
+//   Each move can add two mappings to the process, so a process makes at most kMostPageMoves of them.  A refusal of the
+//   kernel ends them for the process, and the chunk then gets its pages by page faults.
+//
 // Fork
 //   A child has the spaces and their blocks.  A space whose turn a thread of the parent had at the fork serves no take of
 //   the child (the fork of foundation/alloc/LargeSpace.h).  When each space of a node is so, the caller asks the slabs
@@ -106,6 +126,10 @@ inline constexpr std::size_t kMostLargeBytes = std::size_t{1} << 30;
 inline constexpr std::uint32_t kSpacesOfNode = 4;
 inline constexpr std::uint32_t kNodesWithSpaces = 8;
 inline constexpr std::uint32_t kSpaceCount = kSpacesOfNode * kNodesWithSpaces;
+
+// The most moves of pages into a chunk in the life of a process (the frames for a chunk).
+// Its 4,096 mappings are a sixteenth of the usual limit of a process.
+inline constexpr std::uint32_t kMostPageMoves = 2048;
 
 // The most granules that one step of the purge gives back: 32 MiB, as for a step of the spans.
 inline constexpr std::uint32_t kLargePurgeGranules = 512;
@@ -172,6 +196,9 @@ public:
         spaces_[run.first / kSpaceGranules].take_kept(run);
         return address_of_(run);
     }
+    // The same with a zero in each byte.  Complexity: one write over the bytes.
+    [[nodiscard, gnu::cold, gnu::noinline]] AddressWord take_kept_zeroed(GranuleRun run,
+                                                                         ::foundation::core::ByteCount bytes) noexcept;
 
     // The record of the block has the count, so this give asks for none.  Complexity: one load more than the give above.
     [[nodiscard]] bool try_give_address(AddressWord first) noexcept;
@@ -179,6 +206,17 @@ public:
     [[nodiscard]] bool holds(AddressWord first) const noexcept {
         return static_cast<std::uint64_t>(first) - first_address_.load_acquire() < open_bytes_.load_acquire();
     }
+
+    // False when no such move can come: no large block was there yet, or the process made its last move.  Complexity: two
+    // loads.
+    [[nodiscard]] CRUCIBLE_INLINE bool can_move_pages() const noexcept {
+        return is_open() && page_moves_.load_acquire() < kMostPageMoves;
+    }
+    // Moves the pages of free granules into the place, which is a whole count of granules at a whole count of itself, and
+    // whose bytes nobody needs.  True when each page of the place has a frame then (the frames for a chunk).  Complexity:
+    // O(1), the search of a space and one call of the kernel.
+    [[nodiscard, gnu::cold, gnu::noinline]] bool
+    move_free_pages(::foundation::os::Reservation& target, ::foundation::os::CommittedRange const& place) noexcept;
 
     // Its progress is carried when an old granule can be left, and else flipped: the caller can end the period.  The
     // writer proves the one purger of the spaces.  Complexity: linear in the runs that the step passes over, and one
@@ -319,13 +357,16 @@ private:
     // The turn of a space of the node, whose first space was busy, or kSpaceCount when a fork cut off each turn.
     // Complexity: O(n) for n looks at the turns, until one is free.
     [[nodiscard, gnu::cold, gnu::noinline]] std::uint32_t wait_for_space_(std::uint32_t node, TurnMark own) noexcept;
+    // Writes zero over the old granules of a block.
+    void clear_old_(AddressWord block, ::foundation::core::ByteCount bytes, OldRuns const& old) const noexcept;
+
     // A place for a block that the first space has no hole for.  The caller has the turn of that space, and it has the
     // one of the place after this.  For the empty run it has no turn.
     [[nodiscard]] Place take_elsewhere_(std::uint32_t first, std::uint32_t count, TurnMark own) noexcept;
     // A place in the space of another node whose frames cover at least half of the block, or the empty run (the spaces).
     // The caller has the turn of the space.
     [[nodiscard]] GranuleRun take_warm_(std::uint32_t index, std::uint32_t count) noexcept;
-    // Waits for the turn, and gives false when a fork cut it off.  Only the purger calls it.
+    // Waits for the turn, and gives false when a fork cut it off.  No plain take and no give calls it.
     [[nodiscard]] static bool wait_for_turn_(LargeSpace& space, TurnMark own) noexcept;
 
     [[nodiscard, gnu::cold, gnu::noinline]] bool open_range_() noexcept;
@@ -358,6 +399,8 @@ private:
     ::foundation::core::Atomic<std::uint32_t> node_way_{std::uint32_t{0}};
     // The spaces that had a block, one bit for each.
     ::foundation::core::Atomic<std::uint32_t> started_{std::uint32_t{0}};
+    // The moves of pages into chunks, and kMostPageMoves more for each refused one (the frames for a chunk).
+    ::foundation::core::Atomic<std::uint32_t> page_moves_{std::uint32_t{0}};
     // The space of the pass, and the one of the call.  Only the purger uses them.
     std::uint32_t purge_space_ = 0;
     std::uint32_t call_space_ = 0;

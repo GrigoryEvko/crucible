@@ -1005,6 +1005,21 @@ public:
     // move to an aligned place also takes one page fault.
     [[nodiscard]] core::Result<core::Unit, Errno> grow(ByteCount bytes) noexcept;
 
+    // Moves each page of a range of the source into a range of this reservation with the same count of bytes, and copies
+    // no byte.  Then the range of the source has no page and reads zero, and both ranges stay mapped.  The target loses
+    // its bytes in each case, and its pages get the memory policy and the advice of the source.
+    // A refusal leaves the source as it was, and the target can hold any bytes.  The kernel can have ended the map of
+    // the target before the refusal, so the door then maps the target again.  When the kernel refuses that too, a map of
+    // another thread could come into the reservation, so the process ends.
+    // The answer is einval on a kernel below 5.7, and for a source that the process locked in memory: up to some kernels,
+    // the move ends the lock of the whole map of the source.
+    // The target becomes a map of its own, so the process has at most two more maps for each move.  Two moves whose
+    // sources and targets lie beside each other in the same order share one map.
+    // Complexity: two calls and one page fault.  Two ranges at whole counts of 2 MiB move one entry of the page tables for
+    // each 2 MiB, also when they hold pages of 4 KiB.
+    [[nodiscard]] core::Result<core::Unit, Errno> move_pages_from(Reservation const& source, CommittedRange const& from,
+                                                                  CommittedRange const& to) noexcept;
+
 private:
     friend struct detail::PageSourceDoor;
     // The span source commits each span that it maps whole.

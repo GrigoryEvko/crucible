@@ -7,6 +7,8 @@
 //   - A block that nobody takes for a whole period gives its pages back, at most 32 MiB in one step.  A block that a
 //     take needs in each period keeps them.  The count of the held memory follows the pages.
 //   - Pages that the kernel refuses to take stay, and the purge ends.
+//   - A chunk of small blocks with no page gets the pages of a free large block, so the process takes no new page for it.
+//     A refused move leaves the pages, and the process makes no more moves.
 //   - Each space of a node serves, and then a take gives no block.
 //   - A process whose limit refuses the reservation gets no large block, and the heap door gives a slot or a span.
 //   - The process can write 32 MiB of a space first, and then the pieces that its blocks need, and no granule after them.
@@ -21,8 +23,10 @@
 //     turn of the node cut off, the heap door still serves the child.
 //   - A fork in the middle of a step of the purge: no block of the child has a granule of the call, and the purge of the
 //     child takes the pages of that call too.
-//   - Forks while four threads take and give and a fifth one purges.  Each child takes, writes, reads and gives blocks,
-//     and its purge ends.  No granule of the child has two owners.
+//   - Forks while four threads take and give, a fifth one purges, and a sixth one moves pages of free blocks into a chunk
+//     of its own.  Each child takes, writes, reads and gives blocks, moves pages, and its purge ends.  No granule has two
+//     owners, and no page of a live block goes to a chunk.
+//   - Moves in the worst order: each one adds at most two mappings to the process.
 
 #include <foundation/alloc/HeldMemory.h>
 #include <foundation/alloc/LargeBlocks.h>
@@ -49,6 +53,7 @@
 #include <foundation/heap/RawHeap.h>
 #include <foundation/heap/RootTesting.h>
 #include <foundation/os/Errno.h>
+#include <foundation/os/File.h>
 #include <foundation/os/MapWords.h>
 #include <foundation/os/PageSource.h>
 #include <foundation/os/Poison.h>
@@ -278,6 +283,108 @@ void refused_pages_stay(TestRunnerCtx const& test) {
 
 // Blocks of 1 GiB until the spaces of the node give none.  One granule of a space belongs to no block, so the last GiB
 // of a space holds no such block.
+constexpr std::size_t kChunk = alloc::kChunkBytes;
+
+// The place of a chunk in a reservation of the test.
+struct ChunkPlace final {
+    os::Reservation memory =
+        os::reserve_read_write(core::ByteCount{kChunk}, os::ReserveAlignment::huge_page).expect("the host maps 2 MiB");
+    os::CommittedRange whole = memory.commit(memory.whole()).expect("the reservation is open");
+
+    [[nodiscard]] bool fill() noexcept { return alloc::process_large_blocks.move_free_pages(memory, whole); }
+    [[nodiscard]] alloc::AddressWord first() const noexcept {
+        return alloc::AddressWord{memory.address_of(memory.whole())};
+    }
+};
+
+void chunk_gets_the_pages_of_a_free_block(TestRunnerCtx const& test) {
+    constexpr std::size_t kBytes = 7 * kMiB;
+    purge_each_free_granule(test);
+    ChunkPlace place{};
+    CRUCIBLE_TEST_ASSERT(test, !place.fill());
+    std::size_t const held = alloc::process_held_memory.held().raw();
+    alloc::AddressWord const block = take(kBytes);
+    write_words(test, block, kBytes, kPageBytes, 5);
+    CRUCIBLE_TEST_ASSERT(test, !place.fill());
+    give(test, block, kBytes);
+    // The free block holds two whole places of 2 MiB at least.
+    for (std::size_t moved = 1; moved <= 2; ++moved) {
+        write_words(test, place.first(), kChunk, kPageBytes, 9);
+        CRUCIBLE_TEST_ASSERT(test, place.fill() && holds_words(test, place.first(), kChunk, kPageBytes, 5));
+        CRUCIBLE_TEST_ASSERT(test, census().is_whole && census().blocks == 0);
+        CRUCIBLE_TEST_ASSERT(test, census().framed_granules == (kBytes - moved * kChunk) / kGranule);
+        CRUCIBLE_TEST_ASSERT(test, alloc::process_held_memory.held().raw() == held + kBytes - moved * kChunk);
+    }
+    // The next owner sees zero in the pages that went away, and its own words in the others.
+    alloc::AddressWord const zeroed = alloc::process_large_blocks.take_zeroed(core::ByteCount{kBytes});
+    CRUCIBLE_TEST_ASSERT(test, zeroed == block && holds_words(test, zeroed, kBytes, kPageBytes, 0));
+    give(test, zeroed, kBytes);
+    pass(test, "  chunk_gets_the_pages_of_a_free_block: PASSED\n");
+}
+
+// The text of /proc/self/maps.  The buffer is static, so a read adds no mapping.
+constinit core::FixedText<std::size_t{1} << 20> maps_text{};
+
+[[nodiscard]] std::size_t count_mappings(TestRunnerCtx const& test) noexcept {
+    os::read_file(test.cap().io, test.cap().block, "/proc/self/maps", maps_text).expect("the host gives the mappings");
+    std::size_t lines = 0;
+    for (char const one : maps_text.view())
+        lines += one == '\n' ? 1 : 0;
+    return lines;
+}
+
+// Each second chunk of a reservation gets pages, from the last one to the first one, and always from the same granules.
+// So no two moves can share a mapping.
+void worst_order_adds_two_mappings(TestRunnerCtx const& test) {
+    constexpr std::size_t kMoves = 32;
+    purge_each_free_granule(test);
+    os::Reservation memory =
+        os::reserve_read_write(core::ByteCount{2 * kMoves * kChunk}, os::ReserveAlignment::huge_page)
+            .expect("the host maps the places");
+    os::CommittedRange const whole = memory.commit(memory.whole()).expect("the reservation is open");
+    std::size_t const before = count_mappings(test);
+    for (std::size_t move = kMoves; move-- > 0;) {
+        alloc::AddressWord const block = take(2 * kChunk);
+        write_words(test, block, 2 * kChunk, kPageBytes, move + 1);
+        give(test, block, 2 * kChunk);
+        core::ByteCount const start{(2 * move + 1) * kChunk};
+        os::CommittedRange const place =
+            memory.part_of(whole, core::side_as<os::side::RangeStart>(start), core::ByteCount{kChunk})
+                .expect("a chunk is a part of the reservation");
+        CRUCIBLE_TEST_ASSERT(test, alloc::process_large_blocks.move_free_pages(memory, place));
+    }
+    std::size_t const added = count_mappings(test) - before;
+    core::report(core::Sink::Out, "  {} moves in the worst order added {} mappings\n", kMoves, added);
+    CRUCIBLE_TEST_ASSERT(test, added > kMoves && added <= 2 * kMoves);
+    pass(test, "  worst_order_adds_two_mappings: PASSED\n");
+}
+
+void refused_move_ends_the_moves(TestRunnerCtx const& test) {
+    constexpr std::size_t kBytes = 8 * kMiB;
+    auto const body = [&test] noexcept {
+        ChunkPlace place{};
+        alloc::AddressWord const block = take(kBytes);
+        write_words(test, block, kBytes, kPageBytes, 7);
+        give(test, block, kBytes);
+        if (!::crucible::test::refuse_moves(::crucible::test::RefusedPlace::kept)) fp::exit_now(test, kNoFilter);
+        std::uint32_t const framed = census().framed_granules;
+        CRUCIBLE_TEST_ASSERT(test, !place.fill() && ::crucible::test::last_refused_move().first == raw(place.first()));
+        CRUCIBLE_TEST_ASSERT(test, census().is_whole && census().framed_granules == framed);
+        ChunkPlace second{};
+        CRUCIBLE_TEST_ASSERT(test, !second.fill());
+        CRUCIBLE_TEST_ASSERT(test, ::crucible::test::last_refused_move().first == raw(place.first()));
+        CRUCIBLE_TEST_ASSERT(test, take(kBytes) == block && holds_words(test, block, kBytes, kPageBytes, 7));
+    };
+    fp::ChildReport const report =
+        fp::wait(fp::spawn_child(test, body).expect("the test starts a child")).expect("the test waits for its child");
+    if (report.is_exit_with(kNoFilter)) {
+        core::report(core::Sink::Err, "refused_move_ends_the_moves: SKIPPED (the host refuses a filter)\n");
+        return;
+    }
+    require_clean_exit(test, report);
+    pass(test, "  refused_move_ends_the_moves: PASSED\n");
+}
+
 void each_space_serves(TestRunnerCtx const& test) {
     if (os::kPoisonEndsAccess) {
         core::report(core::Sink::Err, "each_space_serves: SKIPPED (the state of the sanitizer for the address space "
@@ -668,11 +775,32 @@ struct BusyPurger final {
 };
 
 // Each fork of this thread, while the other threads are in the middle of their calls.
+// Moves pages into its chunk again and again, and requires that nobody else writes them after the move.
+void fill_a_chunk(TestRunnerCtx const& test, ChunkPlace& place, std::uint64_t word) noexcept {
+    if (!place.fill()) return;
+    write_words(test, place.first(), kChunk, kPageBytes, word);
+    CRUCIBLE_TEST_ASSERT(test, holds_words(test, place.first(), kChunk, kPageBytes, word));
+}
+
+struct ChunkFiller final {
+    void operator()() const noexcept {
+        TestRunnerCtx const test = context_of_test();
+        ChunkPlace place{};
+        static_cast<void>(threads_open.fetch_add_acq_rel(1));
+        for (std::uint64_t round = 1; is_end_due.load_acquire() == 0; ++round) {
+            fill_a_chunk(test, place, round);
+            // The process makes only so many moves, and this thread leaves some of them to the children.
+            for (int look = 0; look < 20000 && is_end_due.load_acquire() == 0; ++look)
+                CRUCIBLE_SPIN_PAUSE;
+        }
+    }
+};
+
 struct Forker final {
     void operator()() const noexcept {
         constexpr std::uint64_t kForks = 40;
         TestRunnerCtx const test = context_of_test();
-        while (threads_open.load_acquire() != 5)
+        while (threads_open.load_acquire() != 6)
             CRUCIBLE_SPIN_PAUSE;
         for (std::uint64_t fork = 0; fork < kForks; ++fork) {
             run_child(test, [&test, fork] noexcept {
@@ -681,6 +809,9 @@ struct Forker final {
                 for (int period = 0; period < 3; ++period)
                     static_cast<void>(TestPurger::run_period());
                 churn_blocks(test, 200 + fork, 60, NoSpace::is_possible);
+                ChunkPlace place{};
+                fill_a_chunk(test, place, fork);
+                churn_blocks(test, 300 + fork, 60, NoSpace::is_possible);
             });
         }
         is_end_due.store_release(1);
@@ -691,7 +822,7 @@ void forks_beside_busy_threads(TestRunnerCtx const& test) {
     ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
     ::fixy::thread::run_joined_raw_probe(bg, test, "the threads share the large blocks of the process on purpose",
                                          ::fixy::thread::ThreadOptions{}, Churner{1}, Churner{2}, Churner{3},
-                                         Churner{4}, BusyPurger{}, Forker{})
+                                         Churner{4}, BusyPurger{}, ChunkFiller{}, Forker{})
         .expect("the host starts the threads of the case");
     // The pass joins each block that still waits on a stack.
     purge_each_free_granule(test);
@@ -725,6 +856,9 @@ void run_each_case_of_one_thread() noexcept {
     zeroed_block_reads_zero(test);
     idle_block_gives_its_pages_back(test);
     refused_pages_stay(test);
+    chunk_gets_the_pages_of_a_free_block(test);
+    worst_order_adds_two_mappings(test);
+    refused_move_ends_the_moves(test);
 }
 
 }  // namespace

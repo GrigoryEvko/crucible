@@ -903,6 +903,88 @@ void test_grow_refusals(::fixy::TestRunnerCtx const& test) {
     ::fixy::check::pass(test, "a grow refuses a smaller count and a reservation of two kinds of access\n");
 }
 
+// Two reservations of 4 MiB, and the second 2 MiB of the one beside the first 2 MiB of the other.
+struct PagesToMove final {
+    os::Reservation source = reserve_or_end(ByteCount{4 * kMebibyte}, os::ReserveAlignment::huge_page);
+    os::Reservation target = reserve_or_end(ByteCount{4 * kMebibyte}, os::ReserveAlignment::huge_page);
+    os::CommittedRange whole_source = commit_whole(source);
+    os::CommittedRange whole_target = commit_whole(target);
+    os::CommittedRange from =
+        source.part_of(whole_source, start_at(2 * kMebibyte), ByteCount{2 * kMebibyte}).expect("a half is a part");
+    os::CommittedRange to =
+        target.part_of(whole_target, start_at(0), ByteCount{2 * kMebibyte}).expect("a half is a part");
+
+    PagesToMove() noexcept {
+        write_each_page(source.bytes_of(whole_source), 0x51);
+        write_each_page(target.bytes_of(whole_target), 0x13);
+    }
+};
+
+// A locked source refuses the move before the kernel does anything, so both ranges keep their bytes.
+void test_move_of_locked_pages(::fixy::TestRunnerCtx const& test) {
+    PagesToMove moved{};
+    os::CommittedRange const first_page =
+        moved.source.part_of(moved.from, start_at(2 * kMebibyte), ByteCount{host_page_bytes()})
+            .expect("a page is a part");
+    pages::lock_pages(kStartup, crucible::test::door_key_v<crucible::test::DoorCall::mlock>,
+                      pages::storage_of(moved.source.bytes_of(first_page)))
+        .expect("a lock of one page fits below the limit");
+    CRUCIBLE_TEST_ASSERT(test, moved.target.move_pages_from(moved.source, moved.from, moved.to).err()
+                                   == ::fixy::some(os::Errno::einval));
+    CRUCIBLE_TEST_ASSERT(test, holds_each_page(moved.source.bytes_of(moved.whole_source), 0x51));
+    CRUCIBLE_TEST_ASSERT(test, holds_each_page(moved.target.bytes_of(moved.whole_target), 0x13));
+    ::fixy::check::pass(test, "a move of locked pages is refused, and both ranges keep their bytes\n");
+}
+
+void test_move_of_pages(::fixy::TestRunnerCtx const& test) {
+    PagesToMove pages{};
+    CRUCIBLE_TEST_ASSERT(test, pages.target.move_pages_from(pages.source, pages.from, pages.to).is_ok());
+    CRUCIBLE_TEST_ASSERT(test, holds_each_page(pages.target.bytes_of(pages.to), 0x51));
+    CRUCIBLE_TEST_ASSERT(test, reads_zero(pages.source.bytes_of(pages.from)));
+    // The other halves keep their bytes, and both ranges take writes.
+    CRUCIBLE_TEST_ASSERT(test, *pages.source.bytes_of(pages.whole_source).get(0).expect("a byte") == 0x51);
+    CRUCIBLE_TEST_ASSERT(test, *pages.target.bytes_of(pages.whole_target).get(2 * kMebibyte).expect("a byte") == 0x13);
+    write_each_page(pages.source.bytes_of(pages.from), 0x52);
+    write_each_page(pages.target.bytes_of(pages.to), 0x53);
+    CRUCIBLE_TEST_ASSERT(test, holds_each_page(pages.source.bytes_of(pages.from), 0x52));
+    CRUCIBLE_TEST_ASSERT(test, holds_each_page(pages.target.bytes_of(pages.to), 0x53));
+    ::fixy::check::pass(test, "a move of pages takes the bytes, and the range of the source reads zero\n");
+}
+
+// The kernel leaves its map, a hole or a foreign map at the target.  The target has a map again after the first two, and
+// the third one ends the process, because the foreign map stands inside of the reservation.
+void test_refused_move_of_pages(::fixy::TestRunnerCtx const& test) {
+    using ::crucible::test::RefusedPlace;
+    auto const move_and_write = [test](RefusedPlace left) noexcept {
+        PagesToMove pages{};
+        if (!::crucible::test::refuse_moves(left)) fp::exit_now(test, kNoFilter);
+        CRUCIBLE_TEST_ASSERT(test, pages.target.move_pages_from(pages.source, pages.from, pages.to).err()
+                                       == ::fixy::some(os::Errno::enomem));
+        CRUCIBLE_TEST_ASSERT(test, holds_each_page(pages.source.bytes_of(pages.whole_source), 0x51));
+        write_each_page(pages.target.bytes_of(pages.whole_target), 0x54);
+        CRUCIBLE_TEST_ASSERT(test, holds_each_page(pages.target.bytes_of(pages.whole_target), 0x54));
+    };
+    for (RefusedPlace const left : ::fixy::FixedArray<RefusedPlace, 2>{RefusedPlace::kept, RefusedPlace::hole}) {
+        fp::Child child = fp::spawn_child(test, [&move_and_write, left] noexcept {
+                              move_and_write(left);
+                          }).expect("the test starts a child");
+        fp::ChildReport const report = fp::wait(std::move(child)).expect("the test waits for its child");
+        if (report.is_exit_with(kNoFilter)) {
+            ::fixy::report(::fixy::Sink::Err, "[skipped] the host refuses a filter of the system calls of a child\n");
+            return;
+        }
+        if (!report.is_exit_with(0)) {
+            ::fixy::report(::fixy::Sink::Err, "the child of the place {} wrote:\n{}\n", static_cast<std::uint8_t>(left),
+                           report.output());
+        }
+        CRUCIBLE_TEST_ASSERT(test, report.is_exit_with(0));
+    }
+    ::fixy::check::expect_dies(
+        test, [&move_and_write] noexcept { move_and_write(RefusedPlace::foreign); },
+        "the place has no map of the reservation any more");
+    ::fixy::check::pass(test, "a refused move of pages leaves the source and a mapped target\n");
+}
+
 // The body of a child whose kernel refuses the move of a grow.  The reservation keeps its
 // bytes, the door gives a place of its own back, and it ends no map of another thread.
 void grow_with_a_refused_move(::fixy::TestRunnerCtx const& test, ::crucible::test::RefusedPlace left) {
@@ -2119,6 +2201,9 @@ int main() {
     test_grow_keeps_each_byte(test);
     test_grow_refusals(test);
     test_refused_move_of_a_grow(test);
+    test_move_of_pages(test);
+    test_move_of_locked_pages(test);
+    test_refused_move_of_pages(test);
     test_try_unmap_ends_the_range(test);
     test_refused_unmap_keeps_the_range(test);
     test_refused_edges_stay_with_the_range(test);

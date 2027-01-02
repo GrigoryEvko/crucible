@@ -30,6 +30,9 @@
 //     space.give(run)    the block back into the holes
 //     space.push(run)    the block onto the stack of the turn, for a thread that has no turn
 //     space.drain()      gives each block of that stack
+//     space.take_framed(count), space.give_unframed(run)
+//                        free granules whose frames another part of the allocator gets, and these granules back with no
+//                        frame (the frames for a chunk)
 //     space.start_pass(), space.step_pass(most), space.end_call(refused)
 //                        the parts of the purge (the purge)
 //
@@ -66,11 +69,19 @@
 //   a list, and their hole keeps its place in the lists of the holes.  A take whose place has a granule of the call takes
 //   another place, so no take waits for the kernel.  This is the one place that depends on the time.
 //
+// Frames for a chunk
+//   A chunk of the small blocks with no page can get the frames of free granules, so the memory of the process does not
+//   grow while such granules are there (LargeBlocks::move_free_pages).  The granules leave their hole as a block, the
+//   kernel moves their pages with no turn, and they come back into the hole with no frame.
+//   The chunk gets a frame for each page, also for the ones that its slabs do not use for a long time.  So a space gives
+//   frames only while more than half of its granules are free.  Then its program freed most of its large blocks, and the
+//   next ones do not need these granules soon.
+//
 // Threads
 //   One thread at a time has the turn, and it alone reads and changes the lists, the notes, the counts and the bits.  A
 //   give never waits for the turn: it puts the block onto the stack of the turn, and the next thread with the turn joins
-//   it.  The give of a block asks its record with no turn.  Only the owner of the block can change that record then, so
-//   the state is an atomic word for the neighbors that read it.
+//   it.  The give of a block asks its record with no turn, and a thread that keeps a block marks it with no turn.  Only the
+//   owner of the block can change that record then, so the state is an atomic word for the neighbors that read it.
 //
 // Fork
 //   The word of the turn holds the process of its thread.  A child of a fork in the middle of a turn finds the word of its
@@ -372,7 +383,10 @@ public:
     }
     // The caller opened the run and one granule past it.
     void take_top(GranuleRun run) noexcept {
-        if (run.first != top()) unlink_(run.first);
+        if (run.first != top()) {
+            free_ -= top() - run.first;
+            unlink_(run.first);
+        }
         top_.store_release(run.end());
     }
     // The place past the last block, when its granules are open and no page of the records is due, or the empty run.
@@ -453,6 +467,44 @@ public:
             drain_stack_();
     }
 
+    // A block of count granules out of a hole, at a whole count of itself, whose granules each have a frame, or the empty
+    // run (the frames for a chunk).  The count is a power of two of at most kGranulesOfWord.  Complexity: O(1), the last
+    // hole of each list from the largest holes on, with at most kPlacesOfSearch places in all.
+    [[nodiscard]] GranuleRun take_framed(std::uint32_t count) noexcept {
+        if (free_ <= (top() - first_) / 2) return GranuleRun{};
+        std::uint32_t places = kPlacesOfSearch;
+        for (std::uint32_t word = kListWords; word-- > 0;) {
+            for (std::uint64_t rest = filled_.at(ListWord::mask(word)); rest != 0;) {
+                std::uint32_t const bit =
+                    63 - ::foundation::core::wrapping_narrow<std::uint32_t>(::foundation::core::countl_zero(rest));
+                rest &= ~(std::uint64_t{1} << bit);
+                std::uint32_t const start = heads_.at(ListIndex::mask(word * 64 + bit));
+                GranuleRun const hole{start, record_(start).count};
+                // Each later list has shorter holes.
+                if (hole.count < count) return GranuleRun{};
+                for (std::uint32_t at = (start + count - 1) / count * count; at + count <= hole.end(); at += count) {
+                    if (places-- == 0) return GranuleRun{};
+                    GranuleRun const run{at, count};
+                    GranuleBits& bits = bits_at_(at / kGranulesOfWord);
+                    std::uint64_t const mask = bits_of_(at % kGranulesOfWord, count);
+                    if ((bits.framed & mask) != mask || is_in_a_call_(run)) continue;
+                    cut_(start, run);
+                    write_run_(run, kLive);
+                    bits.aged &= ~mask;
+                    // The place of a note can lose its frames now.
+                    first_warm_ = noted_;
+                    return run;
+                }
+            }
+        }
+        return GranuleRun{};
+    }
+    // The granules of take_framed back into the holes, after their frames went away.  Complexity: O(1).
+    void give_unframed(GranuleRun run) noexcept {
+        each_word_(run, [this](std::uint32_t word, std::uint64_t mask) noexcept { bits_at_(word).framed &= ~mask; });
+        join_(run);
+    }
+
     // Starts the pass of a period.
     void start_pass() noexcept {
         pass_start_ = first_ + 1;
@@ -530,6 +582,7 @@ private:
     static constexpr std::uint32_t kStepsToStart = 16;
     static constexpr std::uint32_t kRunsOfStep = 64;
     static constexpr std::uint32_t kWordsOfStep = 512;
+    static constexpr std::uint32_t kPlacesOfSearch = 256;
     using ListIndex = ::foundation::core::Index<kListCount>;
     using NoteIndex = ::foundation::core::Index<kKeptNotes>;
 
@@ -675,6 +728,7 @@ private:
     // Takes the run out of the hole that starts at start.  The parts of the hole beside it stay holes.
     CRUCIBLE_INLINE void cut_(std::uint32_t start, GranuleRun run) noexcept {
         GranuleRun const hole{start, record_(start).count};
+        free_ -= run.count;
         unlink_(start);
         if (start != run.first) link_(GranuleRun{start, run.first - start});
         if (hole.end() != run.end()) link_(GranuleRun{run.end(), hole.end() - run.end()});
@@ -683,6 +737,7 @@ private:
     // Makes one hole of the run and of the holes beside it.
     CRUCIBLE_INLINE void join_(GranuleRun run) noexcept {
         GranuleRun hole = run;
+        free_ += run.count;
         if (state_of_(run.first - 1) == kHole) {
             hole.first -= record_(run.first - 1).count;
             hole.count = run.end() - hole.first;
@@ -819,6 +874,8 @@ private:
     std::uint32_t table_end_ = 0;
     std::uint32_t filled_pages_ = 0;
     std::uint32_t next_fill_ = 0;
+    // The granules of all holes.
+    std::uint32_t free_ = 0;
     // The addresses that the record of the granule 0 and the bits of the word 0 would have in this table.  Another space
     // has these granules, so an address can wrap below zero.
     std::uint64_t records_ = 0;

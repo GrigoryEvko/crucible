@@ -207,19 +207,17 @@ public:
     // The large block of the bytes alone, or the address 0 when no space serves them: the kept block of the thread, or a
     // block of a space.  Complexity: O(1) for the kept block, and else the take of a space.
     [[nodiscard, gnu::always_inline]] static AddressWord try_take_large(::foundation::core::ByteCount bytes) noexcept {
-        HeapFront& front = current_front();
-        GranuleRun const kept = run_of_kept_(front.kept_large_());
-        if (kept.count == LargeBlocks::granules_of(bytes)) {
-            front.set_kept_large_(KeptLarge::none);
-            return process_large_blocks.take_kept(kept);
-        }
-        return process_large_blocks.take(bytes);
+        GranuleRun const kept = take_out_kept_(bytes);
+        return kept.is_empty() ? process_large_blocks.take(bytes) : process_large_blocks.take_kept(kept);
     }
     // A large block whose bytes read zero, or the address 0 when no space serves the bytes.  The caller then asks for a
     // slot or for a zeroed span.  Complexity: the same take, and one write over the old bytes.
     [[nodiscard]] static AddressWord take_zeroed_large(::foundation::core::ByteCount bytes,
                                                        std::size_t alignment) noexcept {
-        return alignment <= kGranuleBytes ? process_large_blocks.take_zeroed(bytes) : AddressWord{0};
+        if (alignment > kGranuleBytes) return AddressWord{0};
+        GranuleRun const kept = take_out_kept_(bytes);
+        return kept.is_empty() ? process_large_blocks.take_zeroed(bytes)
+                               : process_large_blocks.take_kept_zeroed(kept, bytes);
     }
 
     // The same block as from take, or the refusal of the take, for the cold path of a
@@ -363,6 +361,15 @@ public:
     }
 
 private:
+    // The kept block of the thread when it has the count of granules for the bytes, or the empty run.  The thread keeps
+    // it no more then.
+    [[nodiscard, gnu::always_inline]] static GranuleRun take_out_kept_(::foundation::core::ByteCount bytes) noexcept {
+        HeapFront& front = current_front();
+        GranuleRun const kept = run_of_kept_(front.kept_large_());
+        if (kept.count != LargeBlocks::granules_of(bytes)) return GranuleRun{};
+        front.set_kept_large_(KeptLarge::none);
+        return kept;
+    }
     [[nodiscard, gnu::always_inline]] static GranuleRun run_of_kept_(KeptLarge kept) noexcept {
         return __builtin_bit_cast(GranuleRun, kept);
     }

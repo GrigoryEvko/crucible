@@ -65,7 +65,19 @@ constexpr std::uint32_t kTurnsOfPurge = 64;
 AddressWord LargeBlocks::take_zeroed(core::ByteCount bytes) noexcept {
     OldRuns old{};
     AddressWord const block = take_<OldRuns&>(bytes, old);
-    if (block == AddressWord{0}) return block;
+    if (block != AddressWord{0}) clear_old_(block, bytes, old);
+    return block;
+}
+
+AddressWord LargeBlocks::take_kept_zeroed(GranuleRun run, core::ByteCount bytes) noexcept {
+    OldRuns old{};
+    old.add_run(run);
+    AddressWord const block = take_kept(run);
+    clear_old_(block, bytes, old);
+    return block;
+}
+
+void LargeBlocks::clear_old_(AddressWord block, core::ByteCount bytes, OldRuns const& old) const noexcept {
     std::uint64_t const end = static_cast<std::uint64_t>(block) + bytes.raw();
     std::uint64_t const base = first_address_.load_acquire();
     std::uint64_t whole = 0;
@@ -80,7 +92,6 @@ AddressWord LargeBlocks::take_zeroed(core::ByteCount bytes) noexcept {
             os::fill_run<os::StoreClass::past_caches>(bytes_at_(first), std::uint8_t{0}, count);
         }
     });
-    return block;
 }
 
 std::uint32_t LargeBlocks::wait_for_space_(std::uint32_t node, TurnMark own) noexcept {
@@ -312,6 +323,39 @@ void LargeBlocks::fill_ahead_(std::uint32_t index) noexcept {
     space.raise_filled_pages(to);
 }
 
+bool LargeBlocks::move_free_pages(os::Reservation& target, os::CommittedRange const& place) noexcept {
+    if (!can_move_pages()) return false;
+    std::uint32_t const node = os::read_cpu_node(os::CpuNodeWay{node_way_.load_acquire()});
+    if (node >= kNodesWithSpaces) return false;
+    TurnMark const own = own_mark_();
+    std::uint32_t const group = ((1U << kSpacesOfNode) - 1) << node * kSpacesOfNode;
+    for (std::uint32_t rest = started_.load_acquire() & group; rest != 0; rest &= rest - 1) {
+        LargeSpace& space = spaces_[core::countr_zero(rest)];
+        if (!space.try_take_turn(own)) continue;
+        space.drain();
+        GranuleRun const run = space.take_framed(granules_of_(place.size()));
+        space.end_turn();
+        if (run.is_empty()) continue;
+        // This thread owns the granules now, so the call needs no turn.
+        os::Reservation& range = *reservation_.get();
+        bool const is_moved =
+            target.move_pages_from(range, committed_part(range, run.first * kGranuleBytes, place.size().raw()), place)
+                .is_ok();
+        bool const has_turn = wait_for_turn_(space, own);
+        CRUCIBLE_FATAL_INVARIANT(has_turn);
+        if (is_moved) {
+            space.give_unframed(run);
+        } else {
+            space.give(run);
+        }
+        space.end_turn();
+        if (is_moved) process_held_memory.note_returned(place.size());
+        static_cast<void>(page_moves_.fetch_add_acq_rel(is_moved ? 1U : kMostPageMoves));
+        return is_moved;
+    }
+    return false;
+}
+
 PurgeStep LargeBlocks::purge_old_() noexcept {
     PurgeStep step{.progress = PurgeProgress::flipped};
     if (!is_open()) return step;
@@ -475,7 +519,7 @@ LargeSpace::Census LargeSpace::census() const noexcept {
         bool const is_filled = (filled_.at(ListWord::mask(list.raw() / 64)) >> list.raw() % 64 & 1U) != 0;
         sum.is_whole = sum.is_whole && is_filled == (heads_.at(list) != kNoGranule);
     }
-    sum.is_whole = sum.is_whole && listed == sum.holes;
+    sum.is_whole = sum.is_whole && listed == sum.holes && free_ == sum.free_granules;
     return sum;
 }
 

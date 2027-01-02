@@ -82,6 +82,7 @@ inline constexpr int kAdviseHugePage = 14;
 inline constexpr int kAdviseNoHugePage = 15;
 inline constexpr int kAdviseDontDump = 16;
 inline constexpr int kAdviseWipeOnFork = 18;
+inline constexpr int kAdviseCold = 20;
 inline constexpr int kAdvisePopulateRead = 22;
 inline constexpr int kAdvisePopulateWrite = 23;
 inline constexpr int kAdviseDontNeedLocked = 24;
@@ -106,8 +107,10 @@ inline constexpr unsigned kLockOnFault = 0x01;
 
 // The flags of mremap: the kernel can move the map to a new address
 // (MREMAP_MAYMOVE), and the new address is the fifth argument (MREMAP_FIXED).
+// The old map stays with no page (MREMAP_DONTUNMAP).
 inline constexpr unsigned kRemapMayMove = 0x01;
 inline constexpr unsigned kRemapFixed = 0x02;
+inline constexpr unsigned kRemapDontUnmap = 0x04;
 
 // The record of fstatfs: struct statfs of <asm/statfs.h>, which is 15 words of
 // 8 bytes on x86_64 and on aarch64, with the type of the file system in the

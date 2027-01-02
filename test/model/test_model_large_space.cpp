@@ -10,6 +10,7 @@
 //   A give beside a take of the same count.  The take gets the place of the block, or a place past the last block.
 //   A give while the turn is busy beside the end of that turn and one more take.
 //   A thread that keeps its block and takes it again beside a give of each neighbor.  No other owner gets the block.
+//   A thread that moves the pages of free granules away beside a take and a give.  No owner has such a granule then.
 //   A step of the purge beside a take and a give of the free block that is due.  The word of a granule becomes zero in
 //   the call of the kernel, and no owner has the granule then.
 //
@@ -105,6 +106,20 @@ public:
         while (!space_.try_take_turn(kOwnMark))
             CRUCIBLE_SPIN_PAUSE;
         space_.end_call([](std::size_t) noexcept { return false; });
+        space_.end_turn();
+    }
+
+    // The frames of two free granules go to a chunk.  The kernel makes the pages read zero with no turn.
+    void move_pages() noexcept {
+        if (!space_.try_take_turn(kOwnMark)) return;
+        space_.drain();
+        GranuleRun const run = space_.take_framed(2);
+        space_.end_turn();
+        if (run.is_empty()) return;
+        write(run, 0);
+        while (!space_.try_take_turn(kOwnMark))
+            CRUCIBLE_SPIN_PAUSE;
+        space_.give_unframed(run);
         space_.end_turn();
     }
 
@@ -227,6 +242,23 @@ void run_purge_beside_a_take(model::Run run) noexcept {
     program.check_end(run, 0);
 }
 
+void run_moved_pages_beside_a_take(model::Run run) noexcept {
+    Program program{};
+    GranuleRun const block = program.take(kBlock);
+    GranuleRun const wall = program.take(1);
+    program.write(block, 1);
+    program.give(block);
+    run.threads([&]() noexcept { program.move_pages(); },
+                [&]() noexcept {
+                    GranuleRun const own = program.take(kBlock);
+                    program.write(own, 6);
+                    run.require(program.holds(own, 6), "a chunk took the frame of a live block");
+                    program.give(own);
+                });
+    program.give(wall);
+    program.check_end(run, 0);
+}
+
 // The call of the purge with no list of its granules: the space gives the due block to a take while the kernel has it.
 void run_call_with_no_list(model::Run run) noexcept {
     Program program{};
@@ -248,6 +280,7 @@ int main() {
     expect_success("a give beside a busy turn", run_give_beside_a_busy_turn);
     expect_success("a kept block beside gives", run_kept_block_beside_gives);
     expect_success("a purge beside a take", run_purge_beside_a_take);
+    expect_success("moved pages beside a take", run_moved_pages_beside_a_take);
     expect_failure("a call with no list", "a data race", run_call_with_no_list);
     return 0;
 }

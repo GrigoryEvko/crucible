@@ -257,6 +257,59 @@ void open_place_needs_no_call(TestRunnerCtx const& test) {
     pass(test, "  open_place_needs_no_call: PASSED\n");
 }
 
+// The frames for a chunk: the granules leave their hole at a whole count of themselves, and they come back with no frame.
+void frames_of_a_hole_go_away(TestRunnerCtx const& test) {
+    Table const table{};
+    LargeSpace space{};
+    space.start(0, table.place());
+    GranuleRun const block = take(space, 100);
+    GranuleRun const wall = take(space, 40);
+    CRUCIBLE_TEST_ASSERT(test, space.take_framed(32).is_empty());
+    space.give(block);
+    for (std::uint32_t const first : core::FixedArray<std::uint32_t, 2>{32, 64}) {
+        GranuleRun const run = space.take_framed(32);
+        CRUCIBLE_TEST_ASSERT(test, run == (GranuleRun{first, 32}) && space.holds_block(run));
+        CRUCIBLE_TEST_ASSERT(test, space.census().is_whole && space.census().blocks == 2);
+        space.give_unframed(run);
+        CRUCIBLE_TEST_ASSERT(test, space.census().is_whole && space.census().holes == 1);
+    }
+    CRUCIBLE_TEST_ASSERT(test, space.census().framed_granules == 140 - 64 && space.take_framed(32).is_empty());
+    // The note still names the place, and its take must ask the bits.
+    alloc::ShortTake const again = space.take_short(100, kOwnMark);
+    CRUCIBLE_TEST_ASSERT(test, again.end == alloc::ShortEnd::placed && again.first == block.first);
+    alloc::NoOldRuns old{};
+    CRUCIBLE_TEST_ASSERT(test, space.note_frames(block, old) == 64);
+    space.end_turn();
+    // Granules of a call of the purge stay in their hole.
+    space.give(block);
+    CRUCIBLE_TEST_ASSERT(test, run_pass(space) == 0);
+    space.start_pass();
+    CRUCIBLE_TEST_ASSERT(test, space.step_pass(64) == PassEnd::goes_on && space.runs_in_call().size() == 1);
+    CRUCIBLE_TEST_ASSERT(test, space.take_framed(32).is_empty() && space.take_framed(16) == (GranuleRun{80, 16}));
+    CRUCIBLE_TEST_ASSERT(test, wall.first == 101);
+    pass(test, "  frames_of_a_hole_go_away: PASSED\n");
+}
+
+// A space of 200 granules gives frames while more than 100 of them are free.
+void busy_space_keeps_its_frames(TestRunnerCtx const& test) {
+    Table const table{};
+    LargeSpace space{};
+    space.start(0, table.place());
+    GranuleRun const low = take(space, 100);
+    GranuleRun const middle = take(space, 1);
+    GranuleRun const high = take(space, 98);
+    CRUCIBLE_TEST_ASSERT(test, space.top() == 200);
+    space.give(low);
+    CRUCIBLE_TEST_ASSERT(test, space.take_framed(32).is_empty());
+    space.give(middle);
+    GranuleRun const run = space.take_framed(32);
+    CRUCIBLE_TEST_ASSERT(test, run == (GranuleRun{32, 32}) && space.take_framed(32).is_empty());
+    space.give_unframed(run);
+    space.give(high);
+    CRUCIBLE_TEST_ASSERT(test, space.census().is_whole && space.take_framed(32) == (GranuleRun{64, 32}));
+    pass(test, "  busy_space_keeps_its_frames: PASSED\n");
+}
+
 constexpr std::uint32_t kModelGranules = 6000;
 using ModelIndex = core::Index<kModelGranules>;
 
@@ -285,6 +338,14 @@ public:
             ModelIndex const granule = index_(at);
             CRUCIBLE_TEST_ASSERT(test, owners_.at(granule) == 0 && has_frame_.at(granule) != 0);
             CRUCIBLE_TEST_ASSERT(test, given_in_.at(granule) < pass);
+            has_frame_.set(granule, 0);
+        }
+    }
+    // A chunk gets the frames of the run.
+    void move_frames(TestRunnerCtx const& test, GranuleRun run) noexcept {
+        for (std::uint32_t at = run.first; at != run.end(); ++at) {
+            ModelIndex const granule = index_(at);
+            CRUCIBLE_TEST_ASSERT(test, owners_.at(granule) == 0 && has_frame_.at(granule) != 0);
             has_frame_.set(granule, 0);
         }
     }
@@ -351,6 +412,7 @@ void space_agrees_with_the_model(TestRunnerCtx const& test, std::uint64_t seed) 
     std::uint32_t pass_number = 1;
     std::uint32_t pushed = 0;
     std::uint32_t short_takes = 0;
+    std::uint32_t moves = 0;
     for (std::uint32_t step = 0; step < 60000; ++step) {
         std::uint32_t const kind = draws.next_word() % 16;
         if (kind < 6 && live.size() < kMostLive) {
@@ -391,6 +453,16 @@ void space_agrees_with_the_model(TestRunnerCtx const& test, std::uint64_t seed) 
                 CRUCIBLE_TEST_ASSERT(test, !space.is_block(block.run));
                 ++pushed;
             }
+        } else if (kind == 12) {
+            space.drain();
+            pushed = 0;
+            GranuleRun const run = space.take_framed(std::uint32_t{8} << draws.next_word() % 4);
+            if (!run.is_empty()) {
+                CRUCIBLE_TEST_ASSERT(test, run.first % run.count == 0 && space.holds_block(run));
+                model.move_frames(test, run);
+                space.give_unframed(run);
+                ++moves;
+            }
         } else {
             space.drain();
             pushed = 0;
@@ -409,7 +481,7 @@ void space_agrees_with_the_model(TestRunnerCtx const& test, std::uint64_t seed) 
         CRUCIBLE_TEST_ASSERT(test, census.is_whole && census.blocks == live.size() + pushed);
         CRUCIBLE_TEST_ASSERT(test, census.framed_granules == model.count_frames());
     }
-    CRUCIBLE_TEST_ASSERT(test, pass_number > 20 && short_takes > 100);
+    CRUCIBLE_TEST_ASSERT(test, pass_number > 20 && short_takes > 100 && moves > 100);
     while (live.size() != 0)
         space.give(live.remove(0).run);
     space.drain();
@@ -487,6 +559,8 @@ int main() {
     granule_of_a_call_goes_to_no_block(test);
     short_take_tells_what_is_left(test);
     kept_block_is_no_hole(test);
+    frames_of_a_hole_go_away(test);
+    busy_space_keeps_its_frames(test);
     open_place_needs_no_call(test);
     for (std::uint64_t seed = 1; seed <= 4; ++seed)
         space_agrees_with_the_model(test, seed);

@@ -888,6 +888,43 @@ core::Result<core::Unit, Errno> Reservation::grow(ByteCount bytes) noexcept {
 
 namespace {
 
+// Maps the place of a refused move again, whose map the kernel ended.  A place that another map took since then, and a
+// refusal of the kernel, end the process.
+CRUCIBLE_COLD void map_lost_place(std::uint8_t* place, std::size_t bytes, Errno refused) noexcept {
+    constexpr int kFlags = kMapPrivateAnonymous | kMapNoReserve | kMapFixedNoReplace;
+    core::Result<std::uint64_t, Errno> mapped =
+        result_of(raw_syscall(key_of<Syscall::mmap>(), place, bytes, kProtectReadWrite, kFlags, kNoFile, 0));
+    if (std::move(mapped).ok().value_or(0) == word_of(place)) return;
+    core::fatal(
+        "PageSource: a move of {} bytes met the refusal {}, the kernel ended the map of its place, and the place "
+        "has no map of the reservation any more.  Raise vm.max_map_count or the memory limit of the process",
+        bytes, core::enum_name_text(refused));
+}
+
+}  // namespace
+
+core::Result<core::Unit, Errno> Reservation::move_pages_from(Reservation const& source, CommittedRange const& from,
+                                                             CommittedRange const& to) noexcept {
+    std::uint8_t* const taken = source.first_of_(from);
+    std::uint8_t* const place = first_of_(to);
+    std::size_t const bytes = to.size().raw();
+    CRUCIBLE_FATAL_INVARIANT(from.size() == to.size());
+    // This advice only makes one page the first one that the kernel would swap, and the kernel refuses it for a locked map.
+    CRUCIBLE_TRY(is_unlocked, unit_of(raw_syscall(key_of<Syscall::madvise>(), taken, page_bytes_, kAdviseCold)));
+    static_cast<void>(is_unlocked);
+    PlaceMark const mark{*this, word_of(place)};
+    mark.write();
+    core::Result<core::Unit, Errno> const moved = unit_of(raw_syscall(
+        key_of<Syscall::mremap>(), taken, bytes, bytes, kRemapMayMove | kRemapFixed | kRemapDontUnmap, place));
+    if (moved.is_ok()) [[likely]]
+        return core::Unit{};
+    Errno const refused = moved.err().value_or(Errno::enomem);
+    if (!mark.is_there()) map_lost_place(place, bytes, refused);
+    return core::err(refused);
+}
+
+namespace {
+
 // Writes one byte of each step of the span with an atomic store of zero.  The
 // compiler keeps each store, and each page reads zero after it as before.
 // Complexity: one write for each step.

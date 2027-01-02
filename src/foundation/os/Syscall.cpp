@@ -155,6 +155,7 @@ static_assert(kAdviseHugePage == MADV_HUGEPAGE, "kAdviseHugePage is not MADV_HUG
 static_assert(kAdviseNoHugePage == MADV_NOHUGEPAGE, "kAdviseNoHugePage is not MADV_NOHUGEPAGE of <linux/mman.h>");
 static_assert(kAdviseDontDump == MADV_DONTDUMP, "kAdviseDontDump is not MADV_DONTDUMP of <linux/mman.h>");
 static_assert(kAdviseWipeOnFork == MADV_WIPEONFORK, "kAdviseWipeOnFork is not MADV_WIPEONFORK of <linux/mman.h>");
+static_assert(kAdviseCold == MADV_COLD, "kAdviseCold is not MADV_COLD of <linux/mman.h>");
 static_assert(kAdvisePopulateRead == MADV_POPULATE_READ,
               "kAdvisePopulateRead is not MADV_POPULATE_READ of <linux/mman.h>");
 static_assert(kAdvisePopulateWrite == MADV_POPULATE_WRITE,
@@ -165,6 +166,7 @@ static_assert(kAdviseGuardInstall == MADV_GUARD_INSTALL,
 static_assert(kLockOnFault == MLOCK_ONFAULT, "kLockOnFault is not MLOCK_ONFAULT of <linux/mman.h>");
 static_assert(kRemapMayMove == MREMAP_MAYMOVE, "kRemapMayMove is not MREMAP_MAYMOVE of <linux/mman.h>");
 static_assert(kRemapFixed == MREMAP_FIXED, "kRemapFixed is not MREMAP_FIXED of <linux/mman.h>");
+static_assert(kRemapDontUnmap == MREMAP_DONTUNMAP, "kRemapDontUnmap is not MREMAP_DONTUNMAP of <linux/mman.h>");
 static_assert(sizeof(::statfs) == kFileSystemRecordWords * sizeof(std::uint64_t),
               "kFileSystemRecordWords is not the size of struct statfs of <asm/statfs.h>");
 static_assert(offsetof(::statfs, f_type) == 0 && sizeof(::statfs::f_type) == sizeof(std::uint64_t),
