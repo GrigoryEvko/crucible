@@ -1919,12 +1919,15 @@ template <std::size_t Width>
 #endif
 }
 
-// The search of a byte in at least one unit of Width bytes.
+// The search of a byte from the place at on, in a text of at least one unit of Width bytes.  The
+// last unit ends with the text, so it can share bytes with the unit before it, or with the bytes
+// before at, which hold no wanted byte.  Each caller picks Width by the size of its text, so the
+// text always holds a unit.
 template <std::size_t Width>
 [[nodiscard, gnu::always_inline]] inline std::size_t find_byte_in_units_(unsigned char const* text, std::size_t size,
-                                                                         unsigned char byte) noexcept {
+                                                                         unsigned char byte, std::size_t at) noexcept {
     typename MemoryUnit<Width>::type const wanted = unit_of_byte_<Width>(byte);
-    for (std::size_t at = 0; at + Width < size; at += Width) {
+    for (; at + Width < size; at += Width) {
         std::uint64_t const mask = equal_bytes_mask_<Width>(text + at, wanted);
         if (mask != 0) return at + first_place_<Width>(mask);
     }
@@ -1978,7 +1981,7 @@ is_byte_in_four_(unsigned char const* at, typename MemoryUnit<kSearchBytes>::typ
     while (at + 4 * width < size && !is_byte_in_four_(text + at, wanted)) {
         at += 4 * width;
     }
-    return at + find_byte_in_units_<width>(text + at, size - at, byte);
+    return find_byte_in_units_<width>(text, size, byte, at);
 }
 
 // The shortest classes come first, as in compare_bytes_, because most texts are short.
@@ -1991,12 +1994,12 @@ is_byte_in_four_(unsigned char const* at, typename MemoryUnit<kSearchBytes>::typ
         return at;
     }
 #if defined(__x86_64__)
-    if (size < 16) return find_byte_in_units_<8>(text, size, byte);
+    if (size < 16) return find_byte_in_units_<8>(text, size, byte, 0);
 #endif
 #if defined(__AVX2__)
-    if (size < 32) return find_byte_in_units_<16>(text, size, byte);
+    if (size < 32) return find_byte_in_units_<16>(text, size, byte, 0);
 #endif
-    if (size <= 4 * kSearchBytes) return find_byte_in_units_<kSearchBytes>(text, size, byte);
+    if (size <= 4 * kSearchBytes) return find_byte_in_units_<kSearchBytes>(text, size, byte, 0);
     return find_byte_long_(text, size, byte);
 }
 
