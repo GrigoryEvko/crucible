@@ -50,11 +50,13 @@
 # afl-g++-fast.  The wrapper links a reference to a symbol that no library
 # defines into each shared library, as an instrumenting wrapper does.  The
 # configure builds the plugin with no copy, and the build of the probe loads it.
-# The units of the plugin come from ccache when PATH has one, because the
-# wrapper changes only a link, and the link never goes through ccache.
 # The two steps pass only when the plugin is built with the compiler of the
 # toolchain file and not with the wrapper (the compiler of the plugin in
-# utils/tools/quarantine/Quarantine.cmake).
+# utils/tools/quarantine/Quarantine.cmake).  That compiler does not depend on
+# the code of the plugin, so the case builds a small plugin of its own: a tree
+# in WORK links each file of cmake/ and of utils/, and the directory of the
+# plugin there has the CMake files of the tree and an empty source for each
+# unit.  Only plugin.cpp has code, which writes the file of the argument kinds.
 cmake_minimum_required(VERSION 3.27)
 
 if(NOT DEFINED CXX OR NOT DEFINED WORK)
@@ -66,7 +68,11 @@ endif()
 set(module "${CMAKE_CURRENT_LIST_DIR}/Ccache.cmake")
 set(toolchain "${CMAKE_CURRENT_LIST_DIR}/Toolchain-gcc16.cmake")
 set(test_launcher "${CMAKE_CURRENT_LIST_DIR}/TestLauncher.cmake")
-set(quarantine "${CMAKE_CURRENT_LIST_DIR}/../utils/tools/quarantine/Quarantine.cmake")
+cmake_path(GET CMAKE_CURRENT_LIST_DIR PARENT_PATH root)
+set(quarantine "${root}/utils/tools/quarantine/Quarantine.cmake")
+if(CASE STREQUAL "wrapper")
+  set(quarantine "${WORK}/tree/utils/tools/quarantine/Quarantine.cmake")
+endif()
 file(REMOVE_RECURSE "${WORK}")
 file(MAKE_DIRECTORY "${WORK}/project/include" "${WORK}/bin")
 file(WRITE "${WORK}/project/CMakeLists.txt"
@@ -296,16 +302,42 @@ elseif(CASE STREQUAL "wrapper")
     "done\n"
     "exec \"${CXX}\" \"$@\"\n")
   file(CHMOD "${WORK}/bin/g++-wrapper" PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE)
+  # The tree with the small plugin.
+  file(MAKE_DIRECTORY "${WORK}/tree/utils/tools/quarantine")
+  file(CREATE_LINK "${root}/cmake" "${WORK}/tree/cmake" SYMBOLIC)
+  file(GLOB entries LIST_DIRECTORIES true RELATIVE "${root}/utils" "${root}/utils/*")
+  list(REMOVE_ITEM entries tools)
+  foreach(entry IN LISTS entries)
+    file(CREATE_LINK "${root}/utils/${entry}" "${WORK}/tree/utils/${entry}" SYMBOLIC)
+  endforeach()
+  file(GLOB sources RELATIVE "${root}/utils/tools/quarantine" "${root}/utils/tools/quarantine/*")
+  foreach(source IN LISTS sources)
+    if(source MATCHES "\\.cmake$")
+      file(CREATE_LINK "${root}/utils/tools/quarantine/${source}" "${WORK}/tree/utils/tools/quarantine/${source}"
+           SYMBOLIC)
+    else()
+      file(WRITE "${WORK}/tree/utils/tools/quarantine/${source}" "")
+    endif()
+  endforeach()
+  file(WRITE "${WORK}/tree/utils/tools/quarantine/plugin.cpp"
+    "#include <gcc-plugin.h>\n"
+    "#include <plugin-version.h>\n"
+    "int plugin_is_GPL_compatible;\n"
+    "int plugin_init(plugin_name_args* plugin, plugin_gcc_version* version) {\n"
+    "  if (!plugin_default_version_check(version, &gcc_version)) return 1;\n"
+    "  for (int place = 0; place < plugin->argc; ++place) {\n"
+    "    if (strcmp(plugin->argv[place].key, \"kinds\") != 0) continue;\n"
+    "    FILE* const kinds = fopen(plugin->argv[place].value, \"w\");\n"
+    "    if (kinds == nullptr || fclose(kinds) != 0) return 1;\n"
+    "  }\n"
+    "  return 0;\n"
+    "}\n")
   set(directory "${WORK}/project/build_wrapper")
   set(ENV{CRUCIBLE_CXX} "${CXX}")
-  set(plugin_cache "")
-  if(path_ccache)
-    set(plugin_cache "-DCRUCIBLE_QUARANTINE_CCACHE=${path_ccache}")
-  endif()
   execute_process(
     COMMAND "${CMAKE_COMMAND}" -S "${WORK}/project" -B "${directory}" -G Ninja "-DCMAKE_TOOLCHAIN_FILE=${toolchain}"
             "-DCMAKE_CXX_COMPILER=${WORK}/bin/g++-wrapper" -DCMAKE_BUILD_TYPE=Debug -DCRUCIBLE_USE_CCACHE=OFF
-            -DWITH_TREE_PLUGIN=ON ${plugin_cache}
+            -DWITH_TREE_PLUGIN=ON
     RESULT_VARIABLE code
     OUTPUT_VARIABLE output
     ERROR_VARIABLE output)
