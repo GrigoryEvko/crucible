@@ -161,6 +161,10 @@ PARTIAL_POLICIES = (rule_registry.Policy.COUNT, rule_registry.Policy.ADMIT)
 OWN_WRITE_ENGINES = (rule_registry.Engine.PLUGIN, rule_registry.Engine.ELF)
 # The policies of a rule that judges its ledger itself.  The module of such a rule writes the ledger.
 JUDGED_POLICIES = (rule_registry.Policy.MAX, rule_registry.Policy.BASELINE)
+# The rules of COUNTED_RULES of assay.guard.engines.buildsys.parse_builds whose reduce can also come with no parse
+# build.  The gate of a landing runs the code of main, so it gives no parse build for a rule that main does not count in
+# one.
+LATE_PARSE_RULES = ("owners",)
 # The cells of a row of a table of renames: the path, the kind, the new entity and the old entity, and then the count
 # and the note of a split, which a row can leave out (the renames).
 RENAME_CELLS = (4, 6)
@@ -210,17 +214,18 @@ def reduce_refusal(rule_id: str, root: Path, builds: Sequence[Path], stored: Seq
         except build_config.ConfigurationError as problem:
             return str(problem)
     try:
-        required = sorted(
-            item.configuration_name for item in gate.configurations(root) if gate.is_checked(item, rule_id)
-        )
+        checking = [item for item in gate.configurations(root) if gate.is_checked(item, rule_id)]
         vessel = gate.vessel_configuration(root)
     except gate.GateError as problem:
         return str(problem)
+    required = sorted(item.configuration_name for item in checking)
+    accepted = [required]
+    if rule_id in LATE_PARSE_RULES:
+        accepted.append(sorted(item.configuration_name for item in checking if not item.is_parse))
     # The vessel build of a rule of VESSEL_COUNTED_RULES joins the reduce when the gate built the vessel.  A reduce
     # with no vessel build keeps each row of a unit that only the vessel compiles (the unread units of the runner).
-    accepted = [required]
     if vessel is not None and rule_id in gate.VESSEL_COUNTED_RULES:
-        accepted.append(sorted([*required, vessel.configuration_name]))
+        accepted += [sorted([*names_of_gate, vessel.configuration_name]) for names_of_gate in accepted]
     if sorted(names) not in accepted:
         return (
             f"a write with more than one --build-dir lowers the rows, and it takes one build of each configuration of "

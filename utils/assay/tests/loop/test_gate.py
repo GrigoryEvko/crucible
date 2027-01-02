@@ -50,6 +50,7 @@ import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 from assay.core import cells as cell_record
@@ -58,7 +59,7 @@ from assay.core import git, paths, proc, testing
 from assay.core import ledger as rule_ledger
 from assay.core import record as cost_record
 from assay.core import registry as rule_registry
-from assay.guard import counts_file
+from assay.guard import counts_file, write
 from assay.guard.engines.buildsys.parse_builds import RULE as PARSE_RULE
 from assay.loop import affected, database, farm_near, gate, heavy, memory_use, suite, syntax
 from assay.loop import cells as cell_command
@@ -1939,6 +1940,19 @@ def counted_cases(expect: testing.Expect) -> None:
         and gate.reduce_words(tree, "home")
         == ["write", "--rule", "home", *(word for build in objects for word in ("--build-dir", build))]
         and len(objects) < len(every),
+    )
+    read_names = {
+        gate.build_directory(tree, item): SimpleNamespace(name=item.configuration_name) for item in gate.CONFIGURATIONS
+    }
+    with mock.patch.object(build_config, "read_configuration", side_effect=read_names.__getitem__):
+        alone = [Path(build) for build in objects]
+        taken = {rule: not write.reduce_refusal(rule, paths.REPO_ROOT, alone) for rule in ("owners", "quarantine")}
+        short = write.reduce_refusal("owners", paths.REPO_ROOT, alone[1:])
+        whole = write.reduce_refusal("owners", paths.REPO_ROOT, [Path(build) for build in every])
+    expect(
+        f"a write of a rule of LATE_PARSE_RULES takes the builds of objects alone or each build, but no smaller set, "
+        f"and a write of a different rule of a parse build takes only each build: {taken}, {short[:60]!r}, {whole!r}",
+        taken == {"owners": True, "quarantine": False} and short != "" and whole == "",
     )
     vessel = gate.VESSEL_CONFIGURATION
     if vessel is None:
