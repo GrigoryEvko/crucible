@@ -14,13 +14,16 @@
 //   LargeSpace           one space
 //     space.take_short(count, own)
 //                        the whole take of a block whose place has each frame, with its turn
-//     space.take(count)  a hole of the space for a block, or no granule (the places)
+//     space.take(count)  a hole of the space for a block, or no granule (the places).  This and each other place that no
+//                        block used is a FreePlace
 //     space.find_top(count), space.take_top(place)
 //                        the place past the last block, for a block that no hole takes (TopPlace)
 //     space.take_open(count)
 //                        the same two steps for a place that needs no call of the kernel, or no granule
-//     space.note_frames(run, old)
-//                        tells that the owner of the run can write it, and counts the granules with no frame before
+//     space.note_frames(place, old)
+//                        makes a block of the place, whose owner can write it, and counts the granules with no frame before
+//     space.put_back(place)
+//                        the place back into the holes, for a thread that does not use it
 //     space.holds_block(run)
 //                        true when the run is a live block, for the thread that gives it
 //     space.give_whole(run, own)
@@ -30,7 +33,7 @@
 //     space.give(run)    the block back into the holes
 //     space.push(run)    the block onto the stack of the turn, for a thread that has no turn
 //     space.drain()      gives each block of that stack
-//     space.take_framed(count), space.give_unframed(run)
+//     space.take_framed(count), space.give_unframed(place)
 //                        free granules whose frames another part of the allocator gets, and these granules back with no
 //                        frame (the frames for a chunk)
 //     space.start_pass(), space.step_pass(most), space.end_call(refused)
@@ -52,6 +55,8 @@
 //   asks all the notes.
 //   Each granule of a block has a frame and is not aged, and only a step of the purge changes that.  So with no step
 //   since the note, the place needs no look at its bits, and a take of 1 GiB costs as much as a take of 1 MiB.
+//   Only the give of a block writes a note.  A place that a take found and that no block used can have no frame, so it goes
+//   back with no note (FreePlace).
 //   Then the take looks at the list of its count.  The lists hold the holes by their counts, eight lists for each power
 //   of two, and the last hole comes first.  The first hole of the own list can be too short, and each hole of a later
 //   list is long enough.  The block stands at the start of the hole.
@@ -300,6 +305,35 @@ struct ShortTake final {
     ShortEnd end = ShortEnd::busy;
 };
 
+// Some granules that left the holes and that no block used since, so they can have no frame.  Its holder makes a block of
+// them (LargeSpace::note_frames) or gives them back (LargeSpace::put_back).  The give of a block does not take this type,
+// so no note names such a place as one with frames.
+class FreePlace final {
+public:
+    constexpr FreePlace() noexcept = default;
+    constexpr FreePlace(FreePlace&&) noexcept = default;
+    constexpr FreePlace& operator=(FreePlace&&) noexcept = default;
+    FreePlace(FreePlace const&) = delete("the granules of a place have one holder");
+    FreePlace& operator=(FreePlace const&) = delete("the granules of a place have one holder");
+
+    [[nodiscard]] constexpr bool is_empty() const noexcept { return run_.is_empty(); }
+    [[nodiscard]] constexpr std::uint32_t first() const noexcept { return run_.first; }
+
+    friend constexpr bool operator==(FreePlace const& place, GranuleRun run) noexcept { return place.run_ == run; }
+
+private:
+    friend class LargeSpace;
+    constexpr explicit FreePlace(GranuleRun run) noexcept : run_{run} {}
+
+    GranuleRun run_{};
+};
+
+// The block of a place, and the count of its granules that had no frame.
+struct NewBlock final {
+    GranuleRun run{};
+    std::uint32_t fresh = 0;
+};
+
 // A place that ends past the last block of a space, for a block that no hole serves (LargeSpace::find_top).  Its take
 // raises the end of the space, and no other function takes such a place or changes that end.  A place inside of a hole has
 // a different type, so no take can lower the end and cut off a block or a hole behind it.
@@ -387,10 +421,16 @@ public:
         return place;
     }
     // Complexity: O(1), at most kStepsToStart records of each direction for a note, and four words for the lists.
-    [[nodiscard]] GranuleRun take(std::uint32_t count) noexcept {
+    [[nodiscard]] FreePlace take(std::uint32_t count) noexcept {
         ShortTake const noted = take_noted_(count);
-        return noted.end == ShortEnd::missed ? take_hole_(count) : GranuleRun{noted.first, count};
+        return FreePlace{noted.end == ShortEnd::missed ? take_hole_(count) : GranuleRun{noted.first, count}};
     }
+    // The place of a short take of the count that ended as placed, and else no granule.
+    [[nodiscard]] CRUCIBLE_INLINE static FreePlace place_of(ShortTake begun, std::uint32_t count) noexcept {
+        return begun.end == ShortEnd::placed ? FreePlace{GranuleRun{begun.first, count}} : FreePlace{};
+    }
+    // Complexity: O(1).
+    void put_back(FreePlace place) noexcept { join_(place.run_); }
 
     // The place past the last block, or no granule when the space ends.  It starts at the last hole when that one is too
     // short alone and has no granule of a call.  So it ends past the top in each case.  Complexity: O(1).
@@ -402,19 +442,19 @@ public:
         return TopPlace{GranuleRun{start, count}};
     }
     // The caller opened the place and one granule past it.  Complexity: O(1).
-    CRUCIBLE_INLINE GranuleRun take_top(TopPlace place) noexcept {
+    [[nodiscard]] CRUCIBLE_INLINE FreePlace take_top(TopPlace place) noexcept {
         if (place.first() != top()) {
             free_ -= top() - place.first();
             unlink_(place.first());
         }
         raise_top_(place.end());
-        return place.run_;
+        return FreePlace{place.run_};
     }
-    // The place past the last block, when its granules are open and no page of the records is due, or the empty run.
+    // The place past the last block, when its granules are open and no page of the records is due, or no granule.
     // Complexity: O(1).
-    [[nodiscard]] CRUCIBLE_INLINE GranuleRun take_open(std::uint32_t count) noexcept {
+    [[nodiscard]] CRUCIBLE_INLINE FreePlace take_open(std::uint32_t count) noexcept {
         TopPlace const place = find_top(count);
-        if (place.is_empty() || place.end() >= ::foundation::core::min(open_end_, next_fill_)) return GranuleRun{};
+        if (place.is_empty() || place.end() >= ::foundation::core::min(open_end_, next_fill_)) return FreePlace{};
         return take_top(place);
     }
 
@@ -427,14 +467,16 @@ public:
         });
         return frames;
     }
+    [[nodiscard]] std::uint32_t count_frames(FreePlace const& place) const noexcept { return count_frames(place.run_); }
 
     // Complexity: O(n) for n words of the bits.
     template <class Old>
-    [[nodiscard]] CRUCIBLE_INLINE std::uint32_t note_frames(GranuleRun run, Old& old) noexcept {
+    [[nodiscard]] CRUCIBLE_INLINE NewBlock note_frames(FreePlace place, Old& old) noexcept {
+        GranuleRun const run = place.run_;
         write_run_(run, kLive);
-        if (!is_warm_(run)) return set_frames_(run, old);
+        if (!is_warm_(run)) return NewBlock{run, set_frames_(run, old)};
         old.add_run(run);
-        return 0;
+        return NewBlock{run, 0};
     }
 
     // True when the run is a live block.  The owner of the block calls it with no turn.
@@ -487,11 +529,12 @@ public:
             drain_stack_();
     }
 
-    // A block of count granules out of a hole, at a whole count of itself, whose granules each have a frame, or the empty
-    // run (the frames for a chunk).  The count is a power of two of at most kGranulesOfWord.  Complexity: O(1), the last
-    // hole of each list from the largest holes on, with at most kPlacesOfSearch places in all.
-    [[nodiscard]] GranuleRun take_framed(std::uint32_t count) noexcept {
-        if (free_ <= (top() - first_) / 2) return GranuleRun{};
+    // A place of count granules out of a hole, at a whole count of itself, whose granules each have a frame, or no granule
+    // (the frames for a chunk).  The caller can end the turn, because the records name the place as a block.  The count is
+    // a power of two of at most kGranulesOfWord.  Complexity: O(1), the last hole of each list from the largest holes on,
+    // with at most kPlacesOfSearch places in all.
+    [[nodiscard]] FreePlace take_framed(std::uint32_t count) noexcept {
+        if (free_ <= (top() - first_) / 2) return FreePlace{};
         std::uint32_t places = kPlacesOfSearch;
         for (std::uint32_t word = kListWords; word-- > 0;) {
             for (std::uint64_t rest = filled_.at(ListWord::mask(word)); rest != 0;) {
@@ -501,9 +544,9 @@ public:
                 std::uint32_t const start = heads_.at(ListIndex::mask(word * 64 + bit));
                 GranuleRun const hole{start, record_(start).count};
                 // Each later list has shorter holes.
-                if (hole.count < count) return GranuleRun{};
+                if (hole.count < count) return FreePlace{};
                 for (std::uint32_t at = (start + count - 1) / count * count; at + count <= hole.end(); at += count) {
-                    if (places-- == 0) return GranuleRun{};
+                    if (places-- == 0) return FreePlace{};
                     GranuleRun const run{at, count};
                     GranuleBits& bits = bits_at_(at / kGranulesOfWord);
                     std::uint64_t const mask = bits_of_(at % kGranulesOfWord, count);
@@ -513,16 +556,17 @@ public:
                     bits.aged &= ~mask;
                     // The place of a note can lose its frames now.
                     first_warm_ = noted_;
-                    return run;
+                    return FreePlace{run};
                 }
             }
         }
-        return GranuleRun{};
+        return FreePlace{};
     }
     // The granules of take_framed back into the holes, after their frames went away.  Complexity: O(1).
-    void give_unframed(GranuleRun run) noexcept {
-        each_word_(run, [this](std::uint32_t word, std::uint64_t mask) noexcept { bits_at_(word).framed &= ~mask; });
-        join_(run);
+    void give_unframed(FreePlace place) noexcept {
+        each_word_(place.run_,
+                   [this](std::uint32_t word, std::uint64_t mask) noexcept { bits_at_(word).framed &= ~mask; });
+        join_(place.run_);
     }
 
     // Starts the pass of a period.

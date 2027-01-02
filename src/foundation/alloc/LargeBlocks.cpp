@@ -131,7 +131,7 @@ bool LargeBlocks::wait_for_turn_(LargeSpace& space, TurnMark own) noexcept {
     return true;
 }
 
-LargeBlocks::Place LargeBlocks::take_elsewhere_(std::uint32_t first, std::uint32_t count, TurnMark own) noexcept {
+LargeBlocks::Found LargeBlocks::take_elsewhere_(std::uint32_t first, std::uint32_t count, TurnMark own) noexcept {
     std::uint32_t const group = first / kSpacesOfNode * kSpacesOfNode;
     std::uint32_t const others = started_.load_acquire() & ~(1U << first);
     std::uint32_t const near = ((1U << kSpacesOfNode) - 1) << group;
@@ -140,20 +140,20 @@ LargeBlocks::Place LargeBlocks::take_elsewhere_(std::uint32_t first, std::uint32
         LargeSpace& other = spaces_[index];
         if (!other.try_take_turn(own)) continue;
         other.drain();
-        GranuleRun const run = other.take(count);
-        if (!run.is_empty()) {
+        FreePlace place = other.take(count);
+        if (!place.is_empty()) {
             spaces_[first].end_turn();
-            return Place{index, run};
+            return Found{index, std::move(place)};
         }
         other.end_turn();
     }
     for (std::uint32_t far = others & ~near; far != 0; far &= far - 1) {
         auto const index = core::wrapping_narrow<std::uint32_t>(core::countr_zero(far));
         if (!spaces_[index].try_take_turn(own)) continue;
-        GranuleRun const run = take_warm_(index, count);
-        if (!run.is_empty()) {
+        FreePlace place = take_warm_(index, count);
+        if (!place.is_empty()) {
             spaces_[first].end_turn();
-            return Place{index, run};
+            return Found{index, std::move(place)};
         }
         spaces_[index].end_turn();
     }
@@ -161,41 +161,41 @@ LargeBlocks::Place LargeBlocks::take_elsewhere_(std::uint32_t first, std::uint32
     for (std::uint32_t step = 0; step != kSpacesOfNode; ++step) {
         std::uint32_t const index = group + (first - group + step) % kSpacesOfNode;
         if (index != first && !spaces_[index].try_take_turn(own)) continue;
-        GranuleRun const run = grow_(index, count);
-        if (!run.is_empty()) {
+        FreePlace place = grow_(index, count);
+        if (!place.is_empty()) {
             if (index != first) spaces_[first].end_turn();
-            return Place{index, run};
+            return Found{index, std::move(place)};
         }
         if (index != first) spaces_[index].end_turn();
     }
     spaces_[first].end_turn();
-    return Place{};
+    return Found{};
 }
 
-GranuleRun LargeBlocks::take_warm_(std::uint32_t index, std::uint32_t count) noexcept {
+FreePlace LargeBlocks::take_warm_(std::uint32_t index, std::uint32_t count) noexcept {
     LargeSpace& space = spaces_[index];
     space.drain();
-    GranuleRun const run = space.take(count);
-    if (!run.is_empty()) {
-        if (2 * space.count_frames(run) >= count) return run;
-        space.give(run);
-        return GranuleRun{};
+    FreePlace place = space.take(count);
+    if (!place.is_empty()) {
+        if (2 * space.count_frames(place) >= count) return place;
+        space.put_back(std::move(place));
+        return FreePlace{};
     }
     // The hole at the end of the space can be too short alone, and a growth makes it long enough.
     TopPlace const longer = space.find_top(count);
-    if (longer.is_empty()) return GranuleRun{};
+    if (longer.is_empty()) return FreePlace{};
     GranuleRun const hole{longer.first(), space.top() - longer.first()};
-    return 2 * space.count_frames(hole) >= count ? grow_(index, count) : GranuleRun{};
+    return 2 * space.count_frames(hole) >= count ? grow_(index, count) : FreePlace{};
 }
 
-GranuleRun LargeBlocks::grow_(std::uint32_t index, std::uint32_t count) noexcept {
+FreePlace LargeBlocks::grow_(std::uint32_t index, std::uint32_t count) noexcept {
     LargeSpace& space = spaces_[index];
-    if (!space.is_started() && !start_space_(index)) return GranuleRun{};
-    TopPlace const place = space.find_top(count);
-    if (place.is_empty() || (place.end() >= space.open_end() && !open_more_(index, place.end()))) return GranuleRun{};
-    GranuleRun const run = space.take_top(place);
+    if (!space.is_started() && !start_space_(index)) return FreePlace{};
+    TopPlace const found = space.find_top(count);
+    if (found.is_empty() || (found.end() >= space.open_end() && !open_more_(index, found.end()))) return FreePlace{};
+    FreePlace place = space.take_top(found);
     fill_ahead_(index);
-    return run;
+    return place;
 }
 
 bool LargeBlocks::open_range_() noexcept {
@@ -333,20 +333,19 @@ bool LargeBlocks::move_free_pages(os::Reservation& target, os::CommittedRange co
         LargeSpace& space = spaces_[core::countr_zero(rest)];
         if (!space.try_take_turn(own)) continue;
         space.drain();
-        GranuleRun const run = space.take_framed(granules_of_(place.size()));
+        FreePlace free = space.take_framed(granules_of_(place.size()));
         space.end_turn();
-        if (run.is_empty()) continue;
+        if (free.is_empty()) continue;
         // This thread owns the granules now, so the call needs no turn.
         os::Reservation& range = *reservation_.get();
-        bool const is_moved =
-            target.move_pages_from(range, committed_part(range, run.first * kGranuleBytes, place.size().raw()), place)
-                .is_ok();
+        os::CommittedRange const from = committed_part(range, free.first() * kGranuleBytes, place.size().raw());
+        bool const is_moved = target.move_pages_from(range, from, place).is_ok();
         bool const has_turn = wait_for_turn_(space, own);
         CRUCIBLE_FATAL_INVARIANT(has_turn);
         if (is_moved) {
-            space.give_unframed(run);
+            space.give_unframed(std::move(free));
         } else {
-            space.give(run);
+            space.put_back(std::move(free));
         }
         space.end_turn();
         if (is_moved) process_held_memory.note_returned(place.size());

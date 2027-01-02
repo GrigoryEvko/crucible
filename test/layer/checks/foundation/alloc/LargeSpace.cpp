@@ -27,6 +27,13 @@ static_assert(!std::is_constructible_v<TopPlace, GranuleRun> && !std::is_convert
 static_assert(std::is_invocable_v<decltype(&LargeSpace::take_top), LargeSpace&, TopPlace>);
 static_assert(!std::is_invocable_v<decltype(&LargeSpace::take_top), LargeSpace&, GranuleRun>);
 
+// A place that no block used has one holder, and no give of a block takes it, so it gets no note.
+static_assert(!std::is_constructible_v<FreePlace, GranuleRun> && !std::is_convertible_v<FreePlace, GranuleRun>);
+static_assert(!std::is_copy_constructible_v<FreePlace> && std::is_trivially_move_constructible_v<FreePlace>);
+static_assert(std::is_invocable_v<decltype(&LargeSpace::put_back), LargeSpace&, FreePlace>);
+static_assert(!std::is_invocable_v<decltype(&LargeSpace::give), LargeSpace&, FreePlace>);
+static_assert(!std::is_invocable_v<decltype(&LargeSpace::give_whole), LargeSpace&, FreePlace, TurnMark>);
+
 // A run with no granule overlaps nothing, and two runs beside each other do not overlap.
 static_assert(!GranuleRun{5, 0}.overlaps(GranuleRun{6, 3}) && !GranuleRun{1, 4}.overlaps(GranuleRun{5, 2}));
 static_assert(GranuleRun{1, 5}.overlaps(GranuleRun{5, 2}) && GranuleRun{5, 2}.overlaps(GranuleRun{1, 5}));

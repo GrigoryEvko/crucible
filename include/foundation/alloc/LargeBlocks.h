@@ -69,7 +69,8 @@
 //   kHostChunkDecay each, so the frames of a free block go back after at most two of them.  The purger of the free slabs
 //   and spans does it too.  One step gives back at most kLargePurgeGranules granules with one call of the kernel.
 //   Each granule counts as held memory from the take that can write it to the call that gives its frame back
-//   (foundation/alloc/HeldMemory.h).
+//   (foundation/alloc/HeldMemory.h).  A take of granules that count already looks at the limit of the helper, because a
+//   child of a fork has no helper and can live from the free granules of its parent.
 //
 // Frames for a chunk
 //   A program can free its large blocks and then take many small ones.  The purge returns the frames of the free granules
@@ -271,10 +272,10 @@ private:
         return kTablesOffset + index * kTableBytes + kBitBytes;
     }
 
-    // A block of a space.  A take that finds none gives the empty run.
-    struct Place final {
+    // A place of a space.  A take that finds none gives the place with no granule.
+    struct Found final {
         std::uint32_t space = 0;
-        GranuleRun run{};
+        FreePlace place{};
     };
 
     [[nodiscard]] CRUCIBLE_INLINE static std::uint32_t granules_of_(::foundation::core::ByteCount bytes) noexcept {
@@ -326,32 +327,32 @@ private:
     [[nodiscard, gnu::noinline]] AddressWord take_other_(std::uint32_t node, std::uint32_t count, ShortTake begun,
                                                          Old old) noexcept {
         TurnMark const own = own_mark_();
-        Place place{node * kSpacesOfNode,
-                    begun.end == ShortEnd::placed ? GranuleRun{begun.first, count} : GranuleRun{}};
+        Found found{node * kSpacesOfNode, LargeSpace::place_of(begun, count)};
         if (begun.end == ShortEnd::busy) {
-            place.space = wait_for_space_(node, own);
-            if (place.space == kSpaceCount) return AddressWord{0};
+            found.space = wait_for_space_(node, own);
+            if (found.space == kSpaceCount) return AddressWord{0};
         }
-        if (place.run.is_empty()) {
-            LargeSpace& space = spaces_[place.space];
+        if (found.place.is_empty()) {
+            LargeSpace& space = spaces_[found.space];
             if (begun.end != ShortEnd::missed) {
                 space.drain();
-                place.run = space.take(count);
+                found.place = space.take(count);
             }
             // With no other space, no other hole can serve the block.
-            if (place.run.is_empty() && started_.load_acquire() == 1U << place.space)
-                place.run = space.take_open(count);
-            if (place.run.is_empty()) {
-                place = take_elsewhere_(place.space, count, own);
-                if (place.run.is_empty()) return AddressWord{0};
+            if (found.place.is_empty() && started_.load_acquire() == 1U << found.space)
+                found.place = space.take_open(count);
+            if (found.place.is_empty()) {
+                found = take_elsewhere_(found.space, count, own);
+                if (found.place.is_empty()) return AddressWord{0};
             }
         }
-        LargeSpace& space = spaces_[place.space];
-        std::uint32_t const fresh = space.note_frames(place.run, old);
+        LargeSpace& space = spaces_[found.space];
+        NewBlock const block = space.note_frames(static_cast<FreePlace&&>(found.place), old);
         space.end_turn();
         // The note can start the memory helper, so it comes after the turn.
-        if (fresh != 0) process_held_memory.note_mapped(::foundation::core::ByteCount{fresh * kGranuleBytes});
-        return address_of_(place.run);
+        if (block.fresh != 0)
+            process_held_memory.note_mapped(::foundation::core::ByteCount{block.fresh * kGranuleBytes});
+        return address_of_(block.run);
     }
 
     // The turn of a space of the node, whose first space was busy, or kSpaceCount when a fork cut off each turn.
@@ -361,19 +362,19 @@ private:
     void clear_old_(AddressWord block, ::foundation::core::ByteCount bytes, OldRuns const& old) const noexcept;
 
     // A place for a block that the first space has no hole for.  The caller has the turn of that space, and it has the
-    // one of the place after this.  For the empty run it has no turn.
-    [[nodiscard]] Place take_elsewhere_(std::uint32_t first, std::uint32_t count, TurnMark own) noexcept;
-    // A place in the space of another node whose frames cover at least half of the block, or the empty run (the spaces).
-    // The caller has the turn of the space.
-    [[nodiscard]] GranuleRun take_warm_(std::uint32_t index, std::uint32_t count) noexcept;
+    // one of the place after this.  For a place with no granule it has no turn.
+    [[nodiscard]] Found take_elsewhere_(std::uint32_t first, std::uint32_t count, TurnMark own) noexcept;
+    // A place in the space of another node whose frames cover at least half of the block, or no granule (the spaces).  The
+    // caller has the turn of the space.
+    [[nodiscard]] FreePlace take_warm_(std::uint32_t index, std::uint32_t count) noexcept;
     // Waits for the turn, and gives false when a fork cut it off.  No plain take and no give calls it.
     [[nodiscard]] static bool wait_for_turn_(LargeSpace& space, TurnMark own) noexcept;
 
     [[nodiscard, gnu::cold, gnu::noinline]] bool open_range_() noexcept;
     // Lets no later take begin.  Each block can still go back.
     void close_() noexcept { state_.store_release(kRefused); }
-    // The place past the last block of a space, or the empty run for a full space and for a refusal of the kernel.
-    [[nodiscard]] GranuleRun grow_(std::uint32_t index, std::uint32_t count) noexcept;
+    // The place past the last block of a space, or no granule for a full space and for a refusal of the kernel.
+    [[nodiscard]] FreePlace grow_(std::uint32_t index, std::uint32_t count) noexcept;
     // The steps of a growth.  Each one is false when the kernel refuses, and the caller has the turn of the space.
     [[nodiscard]] bool start_space_(std::uint32_t index) noexcept;
     [[nodiscard]] bool open_more_(std::uint32_t index, std::uint32_t end) noexcept;

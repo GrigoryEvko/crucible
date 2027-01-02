@@ -17,6 +17,8 @@
 //     keeps no granule.
 //   - A take that finds a busy space goes to the next one, and a give there does not wait.
 //   - A thread that moved to another node takes the memory that it freed, while the pages have their frames.
+//   - A thread of another node looks at a free place with no page and does not use it.  Then the next block there counts as
+//     held memory, a zeroed take reads zero in it, and its pages go back after its give.
 //   - A fork in the middle of the start of the reservation: the child makes one of its own.
 //   - A take that meets the start of another thread of its process waits for its end.  Then it gets a block, and none when
 //     the host refused the reservation.
@@ -592,6 +594,37 @@ void moved_thread_takes_the_memory_that_it_freed(TestRunnerCtx const& test) {
     pass(test, "  moved_thread_takes_the_memory_that_it_freed: PASSED\n");
 }
 
+void refused_place_counts_its_pages_again(TestRunnerCtx const& test) {
+    run_child(test, [&test] noexcept {
+        constexpr std::size_t kBytes = 4 * kMiB;
+        constexpr std::size_t kSmaller = 3 * kMiB;
+        constexpr std::uint32_t kOtherNode = 6;
+        purge_each_free_granule(test);
+        alloc::AddressWord const first = take(kBytes);
+        // The wall keeps the hole of the block at the count of the block.
+        alloc::AddressWord const wall = take(kBytes + kGranule);
+        write_words(test, first, kBytes, kPageBytes, 0x11);
+        give(test, first, kBytes);
+        for (int period = 0; period < 3; ++period)
+            static_cast<void>(TestPurger::run_period());
+        alloc::AddressWord const beside = RootTesting::take_large_on(test.cap(), kOtherNode, core::ByteCount{kBytes});
+        CRUCIBLE_TEST_ASSERT(test, beside != kNoBlock && beside != first);
+        std::size_t const held = alloc::process_held_memory.held().raw();
+        CRUCIBLE_TEST_ASSERT(test, take(kBytes) == first);
+        CRUCIBLE_TEST_ASSERT(test, alloc::process_held_memory.held().raw() == held + kBytes);
+        write_words(test, first, kBytes, kPageBytes, 0x22);
+        give(test, first, kBytes);
+        CRUCIBLE_TEST_ASSERT(test, alloc::process_large_blocks.take_zeroed(core::ByteCount{kSmaller}) == first);
+        CRUCIBLE_TEST_ASSERT(test, holds_words(test, first, kSmaller, kPageBytes, 0));
+        give(test, first, kSmaller);
+        give(test, beside, kBytes);
+        give(test, wall, kBytes + kGranule);
+        purge_each_free_granule(test);
+        CRUCIBLE_TEST_ASSERT(test, resident_at(test, first, kBytes) == 0);
+    });
+    pass(test, "  refused_place_counts_its_pages_again: PASSED\n");
+}
+
 void fork_beside_the_start_of_the_reservation(TestRunnerCtx const& test) {
     run_child(test, [&test] noexcept {
         CRUCIBLE_TEST_ASSERT(test, RootTesting::leave_range_start(test.cap()));
@@ -888,6 +921,7 @@ void run_each_case_of_one_thread() noexcept {
     refused_piece_gives_no_block(test);
     busy_space_stops_nobody(test);
     moved_thread_takes_the_memory_that_it_freed(test);
+    refused_place_counts_its_pages_again(test);
     fork_in_a_turn(test);
     each_space_serves(test);
     take_waits_for_a_refused_start(test);

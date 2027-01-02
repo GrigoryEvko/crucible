@@ -52,11 +52,10 @@ public:
     // The place of a block of the thread with the turn, as LargeBlocks picks it.
     [[nodiscard]] GranuleRun pick(std::uint32_t count) noexcept {
         space_.drain();
-        GranuleRun run = space_.take(count);
-        if (run.is_empty()) run = space_.take_top(space_.find_top(count));
+        alloc::FreePlace place = space_.take(count);
+        if (place.is_empty()) place = space_.take_top(space_.find_top(count));
         alloc::NoOldRuns old{};
-        static_cast<void>(space_.note_frames(run, old));
-        return run;
+        return space_.note_frames(static_cast<alloc::FreePlace&&>(place), old).run;
     }
     // A take of a thread that waits for the turn.  The short take comes first, as in LargeBlocks.
     [[nodiscard]] GranuleRun take(std::uint32_t count) noexcept {
@@ -68,7 +67,7 @@ public:
                 CRUCIBLE_SPIN_PAUSE;
         if (begun.end == alloc::ShortEnd::placed) {
             alloc::NoOldRuns old{};
-            static_cast<void>(space_.note_frames(run, old));
+            static_cast<void>(space_.note_frames(LargeSpace::place_of(begun, count), old));
         } else {
             run = pick(count);
         }
@@ -110,13 +109,13 @@ public:
     void move_pages() noexcept {
         if (!space_.try_take_turn(kOwnMark)) return;
         space_.drain();
-        GranuleRun const run = space_.take_framed(2);
+        alloc::FreePlace place = space_.take_framed(2);
         space_.end_turn();
-        if (run.is_empty()) return;
-        write(run, 0);
+        if (place.is_empty()) return;
+        write(GranuleRun{place.first(), 2}, 0);
         while (!space_.try_take_turn(kOwnMark))
             CRUCIBLE_SPIN_PAUSE;
-        space_.give_unframed(run);
+        space_.give_unframed(static_cast<alloc::FreePlace&&>(place));
         space_.end_turn();
     }
 
