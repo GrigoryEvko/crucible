@@ -7,6 +7,9 @@
 //   - A ReservedRing whose Owner names a node holds a policy with that node, from its
 //     mint on or from a later bind of its range.  Its segments for huge pages hold the
 //     policy and the advice of huge pages, and the others those of base pages.
+//   - A box on huge units writes its whole units of 2 MiB under the advice of huge pages,
+//     and then they have the advice and the policy of base pages.  Its words are the ones of
+//     its build.
 //   - A bind of a reservation gives first_touch.  The policy stays after a decommit
 //     and after the next touch of a page.
 //   - A child of a fork reads the same policy for the objects of its parent.
@@ -176,6 +179,44 @@ void test_ring_gives_each_part_the_policy_of_its_pages(TestRunnerCtx const& test
     ::fixy::check::pass(test, "each part of a ring has the policy and the advice of its pages\n");
 }
 
+// The words of COUNT units of 2 MiB.  At any address of a page, at least COUNT - 1 whole units lie in them.
+constexpr std::size_t kWordsOfUnit = ::foundation::core::kHugePageBytes.raw() / sizeof(std::uint64_t);
+template <std::size_t Count>
+using UnitsOfWords = ::fixy::FixedArray<std::uint64_t, Count * kWordsOfUnit>;
+
+// Mints a box of COUNT units on the stated pages.  The caller gives each box another count, so no box takes
+// the span of an earlier one out of the cache.
+template <std::size_t Count, class Build>
+void expect_new_box_on(TestRunnerCtx const& test, alloc::BoxPages pages, Build build) {
+    using ::crucible::test::bytes_with_advice;
+    using ::crucible::test::MappingAdvice;
+    constexpr std::size_t kLeastBytes = (Count - 1) * ::foundation::core::kHugePageBytes.raw();
+    std::uint64_t const huge_before = bytes_with_advice(test, MappingAdvice::huge).mapped;
+    std::uint64_t const no_huge_before = bytes_with_advice(test, MappingAdvice::no_huge).mapped;
+    alloc::PageBox<UnitsOfWords<Count>> box =
+        alloc::mint_page_box<UnitsOfWords<Count>>(test.cap().alloc, test.cap().block, os::ReserveAlignment::page, pages,
+                                                  build)
+            .expect("the host maps some units");
+    bool const has_base_advice = bytes_with_advice(test, MappingAdvice::no_huge).mapped >= no_huge_before + kLeastBytes;
+    CRUCIBLE_TEST_ASSERT(test, has_base_advice == (pages == alloc::BoxPages::huge_units));
+    CRUCIBLE_TEST_ASSERT(test, bytes_with_advice(test, MappingAdvice::huge).mapped == huge_before);
+    CRUCIBLE_TEST_ASSERT(test, has_policy(test, box.storage(), RangePolicyKind::first_touch));
+    for (std::uint8_t const byte : box.storage())
+        CRUCIBLE_TEST_ASSERT(test, byte == 0);
+}
+
+// A new box on huge units writes its whole units under the advice for huge pages, and then it gives them the
+// advice and the policy of base pages.  Thus no later fault of them waits for a compaction.  Each byte is the
+// one of its build, whatever pages the node had.  A box on base pages gives no advice.
+void test_box_gives_its_whole_units_to_huge_pages(TestRunnerCtx const& test) {
+    expect_new_box_on<3>(test, alloc::BoxPages::base, alloc::value_init_build<UnitsOfWords<3>>);
+    // T() is the first write of each page past the first of a unit.
+    expect_new_box_on<4>(test, alloc::BoxPages::huge_units, alloc::value_init_build<UnitsOfWords<4>>);
+    // For each other build, the mint touches each page itself.
+    expect_new_box_on<5>(test, alloc::BoxPages::huge_units, []() noexcept { return UnitsOfWords<5>{}; });
+    ::fixy::check::pass(test, "a box on huge units gives its whole units the first page, and then base pages\n");
+}
+
 void test_policy_stays_after_a_decommit(TestRunnerCtx const& test) {
     os::Reservation range = os::reserve(::fixy::ByteCount{kWords * sizeof(std::uint64_t)}, os::ReserveAlignment::page)
                                 .expect("the host reserves a small range");
@@ -261,6 +302,7 @@ int main() {
         test_owners_hold_the_policy(test);
         test_ring_takes_the_placement_of_its_owner(test);
         test_ring_gives_each_part_the_policy_of_its_pages(test);
+        test_box_gives_its_whole_units_to_huge_pages(test);
         test_policy_stays_after_a_decommit(test);
         test_child_of_a_fork_holds_the_policy(test);
     } else {

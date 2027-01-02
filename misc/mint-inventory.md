@@ -408,7 +408,8 @@ that the axis does not apply to the row.
 | `mint_epoch_arena(foundation::core::ArenaBlockSize)` | `include/foundation/alloc/EpochArena.h` | Y | - | Y | Y | token | · | HS14: 33 |
 | `mint_layout` | `include/foundation/alloc/Layout.h` | Y | Y | Y | · | token | · | HS14: 2 |
 | `mint_node_span` | `include/foundation/alloc/Spans.h` | Y | - | Y | Y | token | · | HS14: 2 |
-| `mint_page_box` | `include/foundation/alloc/PageOwners.h` | Y | - | Y | Y | token | · | HS14: 3 |
+| `mint_page_box(foundation::core::Alloc, foundation::core::Block, foundation::os::ReserveAlignment, foundation::alloc::BoxPages, T0_1)` | `include/foundation/alloc/PageOwners.h` | Y | - | Y | Y | token | · | HS14: 3 |
+| `mint_page_box(foundation::core::Alloc, foundation::os::ReserveAlignment, T0_1)` | `include/foundation/alloc/PageOwners.h` | Y | - | Y | Y | token | · | HS14: 3 |
 | `mint_record_lease` | `include/foundation/alloc/RecordLease.h` | Y | - | Y | Y | token | · | HS14: 2 |
 | `mint_reserved_ring` | `include/foundation/alloc/ReservedRing.h` | Y | - | Y | Y | token | · | HS14: 4 |
 | `mint_zero_page_array` | `include/foundation/alloc/PageOwners.h` | Y | - | Y | Y | token | · | HS14: 2 |
@@ -541,4 +542,4 @@ that the axis does not apply to the row.
 | layer | mints | ctx | token | member | ctx with no fit | under the HS14 floor |
 |---|---|---|---|---|---|---|
 | crucible (`include/crucible/`) | 90 | 51 | 29 | 10 | 0 | 0 |
-| substrate (`include/foundation/`, `include/fixy/`) | 287 | 119 | 163 | 5 | 0 | 0 |
+| substrate (`include/foundation/`, `include/fixy/`) | 288 | 119 | 164 | 5 | 0 | 0 |

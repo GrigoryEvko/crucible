@@ -21,6 +21,8 @@
 //                       object that does not copy or move passes, and so does
 //                       an object too large for a stack.  value_init_build<T>
 //                       builds T()
+//   mint_page_box<T>(alloc, block, alignment, pages, build)
+//                       the same box on the stated pages (BoxPages)
 //   Each mint takes the allocation capability (foundation/core/AllocTag.h),
 //   because it takes pages of memory, so each mint shows Alloc at its call.
 //   Each mint gives the error of the kernel when the reserve or the commit
@@ -58,9 +60,19 @@
 //   writes can merge the area with a neighbor area and hold the lock of both.
 //   On a host where other threads map, each of the two made a create sleep
 //   more and run slower, although the advice costs less than the faults on
-//   an idle host.  No mint
-//   asks for huge pages: an advised region can enter direct compaction at
-//   its fault.  An owner that wants them gives the range to a policy, which
+//   an idle host.
+//
+//   A mint takes pages of the size of the host, unless its caller states
+//   BoxPages::huge_units.  Such a box mint gives the whole units of 2 MiB that
+//   lie in a new span to take_huge_units (foundation/os/PageSource.h), before the
+//   build writes.  One fault then makes 2 MiB resident in place of 512, and the
+//   resident bytes of the span are the same.  A unit with no free huge page on
+//   the node gets its pages at the build, as without the statement.  A fault
+//   with the advice can wait for a compaction on some settings of the host, so
+//   this form takes the tag Block, and a caller whose thread must not wait
+//   states huge units only on the other settings (log_pages_of of
+//   crucible/LogRows.h).  A cached span keeps the pages that it has.
+//   An owner that wants huge pages later gives the range to a policy, which
 //   decides.  The alignment of a huge page lets such a policy advise the
 //   range.
 //
@@ -137,6 +149,15 @@ struct ValueInitBuild final {
 };
 template <class T>
 inline constexpr ValueInitBuild<T> value_init_build{};
+
+// The pages of a new span of a box mint (the spans).
+enum class BoxPages : std::uint8_t {
+    // Pages of the size of the host.
+    base = 0,
+    // A huge page for each whole unit of 2 MiB that lies in the span, where the
+    // node has a free one.
+    huge_units = 1,
+};
 
 template <class T, std::size_t N>
     requires PageArrayShape<T, N>
@@ -341,16 +362,47 @@ struct PageOwnerBuild {
         each_page,
     };
 
-    // Reserves and commits the bytes of the key.  With each_page, the mint
-    // stores one zero in each page, so each page faults in through the lock
-    // of its own area.  A kernel that refuses the placement leaves the span as
-    // it is.  Complexity: three calls of the kernel, and one fault for each
-    // page.
-    [[nodiscard]] static core::Result<ResidentSpan, os::Errno> take_new(SpanShape const& key,
-                                                                        FirstTouch touch) noexcept {
+    // The whole units of 2 MiB that lie in a committed range from the first byte
+    // of its reservation on, or none.  The kernel can give any address of a page,
+    // so the first unit can start after the first byte.  Complexity: O(1).
+    [[nodiscard]] static core::Option<os::CommittedRange> units_in(os::Reservation& reservation,
+                                                                   os::CommittedRange const& range) noexcept {
+        constexpr std::size_t kUnit = core::kHugePageBytes.raw();
+        std::size_t const bytes = range.size().raw();
+        std::size_t const head = (kUnit - reservation.address_of(range.reserved()) % kUnit) % kUnit;
+        if (head >= bytes) return core::none;
+        std::size_t const whole = (bytes - head) / kUnit * kUnit;
+        if (whole == 0) return core::none;
+        return reservation.part_of(range, core::side_as<os::side::RangeStart>(core::ByteCount{head}),
+                                   core::ByteCount{whole});
+    }
+
+    // Gives the whole units of the bytes to huge pages (BoxPages::huge_units).
+    // Complexity: three calls of the kernel, and one fault for each unit.
+    static void take_units(core::Block block, os::Reservation& reservation, os::CommittedRange const& range) noexcept {
+        units_in(reservation, range)
+            .match(
+                [&reservation, block](os::CommittedRange units) noexcept {
+                    static_cast<void>(reservation.take_huge_units(block, units, os::Placement::first_touch()));
+                },
+                []() noexcept {});
+    }
+
+    // Reserves and commits the bytes of the key.  With a tag Block, the whole
+    // units of the bytes take huge pages (take_units).  With each_page, the mint
+    // stores one zero in each page, so each page faults in through the lock of
+    // its own area.  A kernel that refuses the placement leaves the span as it
+    // is.  Complexity: three calls of the kernel, the ones of take_units, and one
+    // fault for each page of no unit.
+    [[nodiscard]] static core::Result<ResidentSpan, os::Errno> take_new(SpanShape const& key, FirstTouch touch,
+                                                                        core::Option<core::Block> huge_units) noexcept {
         CRUCIBLE_TRY(reservation, os::reserve_read_write(core::ByteCount{key.bytes}, key.alignment));
         static_cast<void>(reservation.bind(reservation.whole(), os::Placement::first_touch()));
         CRUCIBLE_TRY(committed, reservation.commit(reservation.whole()));
+        static_cast<core::Option<core::Block>&&>(huge_units)
+            .match(
+                [&reservation, &committed](core::Block block) noexcept { take_units(block, reservation, committed); },
+                []() noexcept {});
         if (touch == FirstTouch::each_page) {
             std::size_t const page = reservation.page_size().raw();
             core::View<std::uint8_t> const bytes = reservation.bytes_of(committed);
@@ -362,11 +414,35 @@ struct PageOwnerBuild {
     }
 
     // A resident span of the key with a zero in each byte: a cached span that
-    // a memset zeroes, or new pages that the mint touches.
-    [[nodiscard]] static core::Result<ResidentSpan, os::Errno> take_zeroed(SpanShape const& key) noexcept {
+    // a memset zeroes, or new pages that the mint touches (take_new).
+    [[nodiscard]] static core::Result<ResidentSpan, os::Errno>
+    take_zeroed(SpanShape const& key, core::Option<core::Block> huge_units) noexcept {
         core::Option<DirtySpan> cached = take_released_span(key);
         if (cached.is_some()) return static_cast<core::Option<DirtySpan>&&>(cached).expect("a span").zeroed();
-        return take_new(key, FirstTouch::each_page);
+        return take_new(key, FirstTouch::each_page, static_cast<core::Option<core::Block>&&>(huge_units));
+    }
+
+    // The body of the two box mints.  Complexity: as for mint_page_box.
+    template <class T, class Build>
+    [[nodiscard]] static core::Result<PageBox<T>, os::Errno>
+    take_box(os::ReserveAlignment alignment, core::Option<core::Block> huge_units, Build& build) noexcept {
+        SpanShape const key = key_of(sizeof(T), alignment);
+        if constexpr (std::same_as<Build, ValueInitBuild<T>> && ::foundation::lifetime::ValueInitWritesEachByte<T>) {
+            core::Option<DirtySpan> cached = take_released_span(key);
+            if (cached.is_some()) {
+                BuiltSpan<T> built =
+                    static_cast<core::Option<DirtySpan>&&>(cached).expect("a span").template build_value_init<T>();
+                return box<T>(static_cast<ResidentSpan&&>(built.span), built.object);
+            }
+            CRUCIBLE_TRY(span,
+                         take_new(key, FirstTouch::by_build, static_cast<core::Option<core::Block>&&>(huge_units)));
+            T* const object = ::new(first_byte_(span)) T(::foundation::linear::call_lent(build));
+            return box<T>(static_cast<ResidentSpan&&>(span), object);
+        } else {
+            CRUCIBLE_TRY(span, take_zeroed(key, static_cast<core::Option<core::Block>&&>(huge_units)));
+            T* const object = ::new(first_byte_(span)) T(::foundation::linear::call_lent(build));
+            return box<T>(static_cast<ResidentSpan&&>(span), object);
+        }
     }
 
     template <class T, std::size_t N>
@@ -396,7 +472,8 @@ template <class T, std::size_t N>
     requires CanMintZeroPageArray<T, N>
 [[nodiscard]] core::Result<PageArray<T, N>, os::Errno> mint_zero_page_array(core::Alloc /*allocation*/,
                                                                             os::ReserveAlignment alignment) noexcept {
-    CRUCIBLE_TRY(span, detail::PageOwnerBuild::take_zeroed(detail::PageOwnerBuild::key_of(N * sizeof(T), alignment)));
+    CRUCIBLE_TRY(span, detail::PageOwnerBuild::take_zeroed(detail::PageOwnerBuild::key_of(N * sizeof(T), alignment),
+                                                           core::none));
     T* const first = ::foundation::lifetime::detail::start_over_own_bytes_<T>(detail::first_byte_(span), N);
     return detail::PageOwnerBuild::array<T, N>(static_cast<ResidentSpan&&>(span), first);
 }
@@ -412,22 +489,21 @@ template <class T, class Build>
     requires CanMintPageBox<T, Build>
 [[nodiscard]] core::Result<PageBox<T>, os::Errno> mint_page_box(core::Alloc /*allocation*/,
                                                                 os::ReserveAlignment alignment, Build build) noexcept {
-    SpanShape const key = detail::PageOwnerBuild::key_of(sizeof(T), alignment);
-    if constexpr (std::same_as<Build, ValueInitBuild<T>> && ::foundation::lifetime::ValueInitWritesEachByte<T>) {
-        core::Option<DirtySpan> cached = take_released_span(key);
-        if (cached.is_some()) {
-            BuiltSpan<T> built =
-                static_cast<core::Option<DirtySpan>&&>(cached).expect("a span").template build_value_init<T>();
-            return detail::PageOwnerBuild::box<T>(static_cast<ResidentSpan&&>(built.span), built.object);
-        }
-        CRUCIBLE_TRY(span, detail::PageOwnerBuild::take_new(key, detail::PageOwnerBuild::FirstTouch::by_build));
-        T* const object = ::new(detail::first_byte_(span)) T(::foundation::linear::call_lent(build));
-        return detail::PageOwnerBuild::box<T>(static_cast<ResidentSpan&&>(span), object);
-    } else {
-        CRUCIBLE_TRY(span, detail::PageOwnerBuild::take_zeroed(key));
-        T* const object = ::new(detail::first_byte_(span)) T(::foundation::linear::call_lent(build));
-        return detail::PageOwnerBuild::box<T>(static_cast<ResidentSpan&&>(span), object);
-    }
+    return detail::PageOwnerBuild::take_box<T>(alignment, core::none, build);
+}
+
+// The same box, whose new span gets the stated pages (the spans).  With
+// BoxPages::huge_units, a fault of the mint can wait for a compaction of the
+// kernel on some settings of the host, so the mint takes the tag Block.
+// Complexity: as above, with one fault for each unit that gets a huge page in
+// place of the faults of its pages, and three calls of the kernel more.
+template <class T, class Build>
+    requires CanMintPageBox<T, Build>
+[[nodiscard]] core::Result<PageBox<T>, os::Errno> mint_page_box(core::Alloc /*allocation*/, core::Block block,
+                                                                os::ReserveAlignment alignment, BoxPages pages,
+                                                                Build build) noexcept {
+    return detail::PageOwnerBuild::take_box<T>(
+        alignment, pages == BoxPages::huge_units ? core::some(block) : core::Option<core::Block>{core::none}, build);
 }
 
 }  // namespace foundation::alloc
