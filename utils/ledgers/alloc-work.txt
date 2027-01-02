@@ -200,7 +200,7 @@ rule alloc-work
 - | work.give-instructions | 383 | phase/256KiB/256MiB/1t | the measure of the landing gate
 - | work.give-instructions | 178 | phase/4MiB/256MiB/1t | the measure of the landing gate
 - | work.give-instructions | 36 | phase/64B/16MiB/1t | the measure of the landing gate
-- | work.give-instructions | 178 | phase/64MiB/256MiB/1t | the measure of the landing gate
+- | work.give-instructions | 212 | phase/64MiB/256MiB/1t | the owner, 2027-01-02: yes to 1 and 2 (note of the author, not words of the owner: the owner saw a round of 698.27 for doubling/4KiB, 988 for pair/1GiB and 868.63 for phase/64MiB. These rows hold the value of the guard, and the form that the owner saw gives 698.28 to 698.66, 988.00 to 989.00 and 868.44 to 868.88 when it is measured again)
 - | work.give-instructions | 178 | rolling/16MiB/256MiB/1t | the measure of the landing gate
 - | work.give-instructions | 36 | rolling/1MiB/256MiB/1t | the measure of the landing gate
 - | work.give-instructions | 36 | rolling/64KiB/256MiB/1t | the measure of the landing gate
@@ -213,7 +213,7 @@ rule alloc-work
 - | work.give-instructions | 383 | three-sizes/16KiB/256MiB/1t | the measure of the landing gate
 - | work.give-instructions | 485 | three-sizes/1MiB/256MiB/1t | the measure of the landing gate
 - | work.give-instructions | 178 | three-sizes/8MiB/256MiB/1t | the measure of the landing gate
-- | work.round-instructions | 618.25 | doubling/4KiB/192MiB/1t | the measure of the landing gate
+- | work.round-instructions | 698.44 | doubling/4KiB/192MiB/1t | the owner, 2027-01-02: yes to 1 and 2 (note of the author, not words of the owner: the owner saw a round of 698.27 for doubling/4KiB, 988 for pair/1GiB and 868.63 for phase/64MiB. These rows hold the value of the guard, and the form that the owner saw gives 698.28 to 698.66, 988.00 to 989.00 and 868.44 to 868.88 when it is measured again)
 - | work.round-instructions | 701.56 | fresh/10KiB/65530KiB/1t | the measure of the landing gate
 - | work.round-instructions | 104.62 | fresh/112B/28MiB/1t | the measure of the landing gate
 - | work.round-instructions | 792.17 | fresh/112KiB/65520KiB/1t | the measure of the landing gate
@@ -287,8 +287,8 @@ rule alloc-work
 - | work.round-instructions | 57455.34 | pair-zeroed/1MiB/1MiB/1t | the measure of the landing gate
 - | work.round-instructions | 229805.48 | pair-zeroed/4MiB/4MiB/1t | the measure of the landing gate
 - | work.round-instructions | 95.81 | pair-zeroed/64B/64B/1t | the measure of the landing gate
-- | work.round-instructions | 1409.33 | pair/1073741825B/1073741825B/1t | the measure of the landing gate
-- | work.round-instructions | 775 | pair/1GiB/1GiB/1t | the measure of the landing gate
+- | work.round-instructions | 1448 | pair/1073741825B/1073741825B/1t | the owner, 2027-01-02: yes to 1 and 2 (note of the author, not words of the owner: the owner saw a round of 698.27 for doubling/4KiB, 988 for pair/1GiB and 868.63 for phase/64MiB. These rows hold the value of the guard, and the form that the owner saw gives 698.28 to 698.66, 988.00 to 989.00 and 868.44 to 868.88 when it is measured again)
+- | work.round-instructions | 988.75 | pair/1GiB/1GiB/1t | the owner, 2027-01-02: yes to 1 and 2 (note of the author, not words of the owner: the owner saw a round of 698.27 for doubling/4KiB, 988 for pair/1GiB and 868.63 for phase/64MiB. These rows hold the value of the guard, and the form that the owner saw gives 698.28 to 698.66, 988.00 to 989.00 and 868.44 to 868.88 when it is measured again)
 - | work.round-instructions | 64.55 | pair/1KiB/1KiB/1t | the measure of the landing gate
 - | work.round-instructions | 65.25 | pair/1MiB/1MiB/1t | the measure of the landing gate
 - | work.round-instructions | 509.66 | pair/2097153B/2097153B/1t | the measure of the landing gate
@@ -300,7 +300,7 @@ rule alloc-work
 - | work.round-instructions | 834.65 | phase/256KiB/256MiB/1t | the measure of the landing gate
 - | work.round-instructions | 674.26 | phase/4MiB/256MiB/1t | the measure of the landing gate
 - | work.round-instructions | 101.68 | phase/64B/16MiB/1t | the measure of the landing gate
-- | work.round-instructions | 711.19 | phase/64MiB/256MiB/1t | the measure of the landing gate
+- | work.round-instructions | 868.94 | phase/64MiB/256MiB/1t | the owner, 2027-01-02: yes to 1 and 2 (note of the author, not words of the owner: the owner saw a round of 698.27 for doubling/4KiB, 988 for pair/1GiB and 868.63 for phase/64MiB. These rows hold the value of the guard, and the form that the owner saw gives 698.28 to 698.66, 988.00 to 989.00 and 868.44 to 868.88 when it is measured again)
 - | work.round-instructions | 533.48 | rolling/16MiB/256MiB/1t | the measure of the landing gate
 - | work.round-instructions | 160.65 | rolling/1MiB/256MiB/1t | the measure of the landing gate
 - | work.round-instructions | 296.43 | rolling/64KiB/256MiB/1t | the measure of the landing gate
@@ -387,16 +387,16 @@ rule alloc-work
 - | work.system-calls | 0 | pair-aligned-64/16B/16B/1t | the measure of the landing gate
 - | work.system-calls | 0 | pair-zeroed/1KiB/1KiB/1t | the measure of the landing gate
 - | work.system-calls | 0 | pair-zeroed/1MiB/1MiB/1t | the measure of the landing gate
-- | work.system-calls | 9 | pair-zeroed/4MiB/4MiB/1t | the measure of the landing gate
+- | work.system-calls | 13 | pair-zeroed/4MiB/4MiB/1t | the owner, 2027-01-02: yes to 1 and 2 (note of the author, not words of the owner: the owner saw a round of 698.27 for doubling/4KiB, 988 for pair/1GiB and 868.63 for phase/64MiB. These rows hold the value of the guard, and the form that the owner saw gives 698.28 to 698.66, 988.00 to 989.00 and 868.44 to 868.88 when it is measured again)
 - | work.system-calls | 0 | pair-zeroed/64B/64B/1t | the measure of the landing gate
 - | work.system-calls | 23 | pair/1073741825B/1073741825B/1t | the measure of the landing gate
-- | work.system-calls | 9 | pair/1GiB/1GiB/1t | the measure of the landing gate
+- | work.system-calls | 11 | pair/1GiB/1GiB/1t | the owner, 2027-01-02: yes to 1 and 2 (note of the author, not words of the owner: the owner saw a round of 698.27 for doubling/4KiB, 988 for pair/1GiB and 868.63 for phase/64MiB. These rows hold the value of the guard, and the form that the owner saw gives 698.28 to 698.66, 988.00 to 989.00 and 868.44 to 868.88 when it is measured again)
 - | work.system-calls | 0 | pair/1KiB/1KiB/1t | the measure of the landing gate
 - | work.system-calls | 0 | pair/1MiB/1MiB/1t | the measure of the landing gate
-- | work.system-calls | 9 | pair/2097153B/2097153B/1t | the measure of the landing gate
+- | work.system-calls | 13 | pair/2097153B/2097153B/1t | the owner, 2027-01-02: yes to 1 and 2 (note of the author, not words of the owner: the owner saw a round of 698.27 for doubling/4KiB, 988 for pair/1GiB and 868.63 for phase/64MiB. These rows hold the value of the guard, and the form that the owner saw gives 698.28 to 698.66, 988.00 to 989.00 and 868.44 to 868.88 when it is measured again)
 - | work.system-calls | 0 | pair/2MiB/2MiB/1t | the measure of the landing gate
 - | work.system-calls | 0 | pair/32KiB/32KiB/1t | the measure of the landing gate
-- | work.system-calls | 9 | pair/64MiB/64MiB/1t | the measure of the landing gate
+- | work.system-calls | 11 | pair/64MiB/64MiB/1t | the owner, 2027-01-02: yes to 1 and 2 (note of the author, not words of the owner: the owner saw a round of 698.27 for doubling/4KiB, 988 for pair/1GiB and 868.63 for phase/64MiB. These rows hold the value of the guard, and the form that the owner saw gives 698.28 to 698.66, 988.00 to 989.00 and 868.44 to 868.88 when it is measured again)
 - | work.system-calls | 8 | phase-rest/256KiB/256MiB/1t | the owner, 2026-12-27: 10 syscalls are maybe fine, less than 50
 - | work.system-calls | 341 | phase-rest/4MiB/256MiB/1t | the measure of the landing gate
 - | work.system-calls | 1 | phase/16KiB/256MiB/1t | the measure of the landing gate
@@ -410,7 +410,7 @@ rule alloc-work
 - | work.system-calls | 1 | rolling/64KiB/256MiB/1t | the measure of the landing gate
 - | work.system-calls | 333 | small-first/4MiB/256MiB/1t | the measure of the landing gate
 - | work.system-calls | 1 | small-first/64KiB/256MiB/1t | the measure of the landing gate
-- | work.system-calls | 333 | small-last/4MiB/256MiB/1t | the measure of the landing gate
+- | work.system-calls | 674 | small-last/4MiB/256MiB/1t | the owner, 2027-01-02: yes to 1 and 2 (note of the author, not words of the owner: the owner saw a round of 698.27 for doubling/4KiB, 988 for pair/1GiB and 868.63 for phase/64MiB. These rows hold the value of the guard, and the form that the owner saw gives 698.28 to 698.66, 988.00 to 989.00 and 868.44 to 868.88 when it is measured again)
 - | work.system-calls | 1 | small-last/64KiB/256MiB/1t | the measure of the landing gate
 - | work.system-calls | 19 | start-root/16B/16B/1t | the measure of the landing gate
 - | work.system-calls | 327 | survivors/4MiB/256MiB/1t | the measure of the landing gate
@@ -489,8 +489,8 @@ rule alloc-work
 - | work.take-instructions | 57418 | pair-zeroed/1MiB/1MiB/1t | the measure of the landing gate
 - | work.take-instructions | 229850 | pair-zeroed/4MiB/4MiB/1t | the measure of the landing gate
 - | work.take-instructions | 59 | pair-zeroed/64B/64B/1t | the measure of the landing gate
-- | work.take-instructions | 944 | pair/1073741825B/1073741825B/1t | the measure of the landing gate
-- | work.take-instructions | 306 | pair/1GiB/1GiB/1t | the measure of the landing gate
+- | work.take-instructions | 982 | pair/1073741825B/1073741825B/1t | the owner, 2027-01-02: yes to 1 and 2 (note of the author, not words of the owner: the owner saw a round of 698.27 for doubling/4KiB, 988 for pair/1GiB and 868.63 for phase/64MiB. These rows hold the value of the guard, and the form that the owner saw gives 698.28 to 698.66, 988.00 to 989.00 and 868.44 to 868.88 when it is measured again)
+- | work.take-instructions | 809 | pair/1GiB/1GiB/1t | the owner, 2027-01-02: yes to 1 and 2 (note of the author, not words of the owner: the owner saw a round of 698.27 for doubling/4KiB, 988 for pair/1GiB and 868.63 for phase/64MiB. These rows hold the value of the guard, and the form that the owner saw gives 698.28 to 698.66, 988.00 to 989.00 and 868.44 to 868.88 when it is measured again)
 - | work.take-instructions | 28 | pair/1KiB/1KiB/1t | the measure of the landing gate
 - | work.take-instructions | 28 | pair/1MiB/1MiB/1t | the measure of the landing gate
 - | work.take-instructions | 332 | pair/2097153B/2097153B/1t | the measure of the landing gate

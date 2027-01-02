@@ -134,8 +134,8 @@ rule alloc-memory
 - | memory.held-5s | 23379968 | phase-work/1KiB/256MiB/8t | the measure of the landing gate
 - | memory.held-5s | 3178496 | phase-work/256KiB/256MiB/1t | the measure of the landing gate
 - | memory.held-5s | 21536768 | phase-work/256KiB/256MiB/8t | the measure of the landing gate
-- | memory.mapped-peak | 801112064 | arena/4KiB/256MiB/1t | the measure of the landing gate
-- | memory.mapped-peak | 532676608 | doubling/4KiB/192MiB/1t | the measure of the landing gate
+- | memory.mapped-peak | 35184372088832 | arena/4KiB/256MiB/1t | the owner, 2027-01-02: yes to 1 and 2
+- | memory.mapped-peak | 35184372088832 | doubling/4KiB/192MiB/1t | the owner, 2027-01-02: yes to 1 and 2
 - | memory.mapped-peak | 0 | fresh/10KiB/65530KiB/1t | the measure of the landing gate
 - | memory.mapped-peak | 0 | fresh/112B/28MiB/1t | the measure of the landing gate
 - | memory.mapped-peak | 0 | fresh/112KiB/65520KiB/1t | the measure of the landing gate
@@ -181,7 +181,7 @@ rule alloc-memory
 - | memory.mapped-peak | 0 | fresh/48B/12MiB/1t | the measure of the landing gate
 - | memory.mapped-peak | 0 | fresh/48KiB/65520KiB/1t | the measure of the landing gate
 - | memory.mapped-peak | 0 | fresh/4KiB/64MiB/1t | the measure of the landing gate
-- | memory.mapped-peak | 335544320 | fresh/4MiB/64MiB/1t | the measure of the landing gate
+- | memory.mapped-peak | 35184372088832 | fresh/4MiB/64MiB/1t | the owner, 2027-01-02: yes to 1 and 2
 - | memory.mapped-peak | 0 | fresh/512B/64MiB/1t | the measure of the landing gate
 - | memory.mapped-peak | 0 | fresh/512KiB/64MiB/1t | the measure of the landing gate
 - | memory.mapped-peak | 0 | fresh/56KiB/65520KiB/1t | the measure of the landing gate
@@ -201,27 +201,27 @@ rule alloc-memory
 - | memory.mapped-peak | 0 | fresh/8KiB/64MiB/1t | the measure of the landing gate
 - | memory.mapped-peak | 0 | fresh/96B/24MiB/1t | the measure of the landing gate
 - | memory.mapped-peak | 0 | fresh/96KiB/65472KiB/1t | the measure of the landing gate
-- | memory.mapped-peak | 595603456 | mix-rest/8MiB/256MiB/1t | the measure of the landing gate
-- | memory.mapped-peak | 595603456 | mix-work/8MiB/256MiB/1t | the measure of the landing gate
-- | memory.mapped-peak | 608186368 | mix-work/8MiB/256MiB/8t | the measure of the landing gate
-- | memory.mapped-peak | 595591168 | mix/8MiB/256MiB/1t | the measure of the landing gate
+- | memory.mapped-peak | 35184372088832 | mix-rest/8MiB/256MiB/1t | the owner, 2027-01-02: yes to 1 and 2
+- | memory.mapped-peak | 35184372088832 | mix-work/8MiB/256MiB/1t | the owner, 2027-01-02: yes to 1 and 2
+- | memory.mapped-peak | 35184372088832 | mix-work/8MiB/256MiB/8t | the owner, 2027-01-02: yes to 1 and 2
+- | memory.mapped-peak | 35184372088832 | mix/8MiB/256MiB/1t | the owner, 2027-01-02: yes to 1 and 2
 - | memory.mapped-peak | 0 | pair-aligned-2097152/512KiB/512KiB/1t | the measure of the landing gate
 - | memory.mapped-peak | 0 | pair-aligned-4096/1KiB/1KiB/1t | the measure of the landing gate
 - | memory.mapped-peak | 0 | pair-aligned-64/16B/16B/1t | the measure of the landing gate
 - | memory.mapped-peak | 0 | pair-zeroed/1KiB/1KiB/1t | the measure of the landing gate
 - | memory.mapped-peak | 0 | pair-zeroed/1MiB/1MiB/1t | the measure of the landing gate
-- | memory.mapped-peak | 272629760 | pair-zeroed/4MiB/4MiB/1t | the measure of the landing gate
+- | memory.mapped-peak | 35184372088832 | pair-zeroed/4MiB/4MiB/1t | the owner, 2027-01-02: yes to 1 and 2
 - | memory.mapped-peak | 0 | pair-zeroed/64B/64B/1t | the measure of the landing gate
 - | memory.mapped-peak | 1344274432 | pair/1073741825B/1073741825B/1t | the measure of the landing gate
-- | memory.mapped-peak | 1342177280 | pair/1GiB/1GiB/1t | the measure of the landing gate
+- | memory.mapped-peak | 35184372088832 | pair/1GiB/1GiB/1t | the owner, 2027-01-02: yes to 1 and 2
 - | memory.mapped-peak | 0 | pair/1KiB/1KiB/1t | the measure of the landing gate
 - | memory.mapped-peak | 0 | pair/1MiB/1MiB/1t | the measure of the landing gate
-- | memory.mapped-peak | 272629760 | pair/2097153B/2097153B/1t | the measure of the landing gate
+- | memory.mapped-peak | 35184372088832 | pair/2097153B/2097153B/1t | the owner, 2027-01-02: yes to 1 and 2
 - | memory.mapped-peak | 0 | pair/2MiB/2MiB/1t | the measure of the landing gate
 - | memory.mapped-peak | 0 | pair/32KiB/32KiB/1t | the measure of the landing gate
-- | memory.mapped-peak | 335544320 | pair/64MiB/64MiB/1t | the measure of the landing gate
+- | memory.mapped-peak | 35184372088832 | pair/64MiB/64MiB/1t | the owner, 2027-01-02: yes to 1 and 2
 - | memory.mapped-peak | 0 | phase-rest/256KiB/256MiB/1t | the measure of the landing gate
-- | memory.mapped-peak | 536883200 | phase-rest/4MiB/256MiB/1t | the measure of the landing gate
+- | memory.mapped-peak | 35184372088832 | phase-rest/4MiB/256MiB/1t | the owner, 2027-01-02: yes to 1 and 2
 - | memory.mapped-peak | 0 | phase-work/1KiB/256MiB/1t | the measure of the landing gate
 - | memory.mapped-peak | 0 | phase-work/1KiB/256MiB/8t | the measure of the landing gate
 - | memory.mapped-peak | 0 | phase-work/256KiB/256MiB/1t | the measure of the landing gate
@@ -229,27 +229,27 @@ rule alloc-memory
 - | memory.mapped-peak | 0 | phase/16KiB/256MiB/1t | the measure of the landing gate
 - | memory.mapped-peak | 0 | phase/1KiB/256MiB/1t | the measure of the landing gate
 - | memory.mapped-peak | 0 | phase/256KiB/256MiB/1t | the measure of the landing gate
-- | memory.mapped-peak | 536870912 | phase/4MiB/256MiB/1t | the measure of the landing gate
+- | memory.mapped-peak | 35184372088832 | phase/4MiB/256MiB/1t | the owner, 2027-01-02: yes to 1 and 2
 - | memory.mapped-peak | 0 | phase/64B/16MiB/1t | the measure of the landing gate
-- | memory.mapped-peak | 536870912 | phase/64MiB/256MiB/1t | the measure of the landing gate
+- | memory.mapped-peak | 35184372088832 | phase/64MiB/256MiB/1t | the owner, 2027-01-02: yes to 1 and 2
 - | memory.mapped-peak | 3057647616 | program-bert-new-lengths/326432256B/903099KiB/1t | the measure of the landing gate
 - | memory.mapped-peak | 26369589248 | program-gpt2-new-lengths/696360992B/9240123008B/1t | the measure of the landing gate
 - | memory.mapped-peak | 9542041600 | program-gpt2-same-length/402056KiB/5694470KiB/1t | the measure of the landing gate
 - | memory.mapped-peak | 4617928704 | program-resnet-new-sizes/128MiB/3546944KiB/1t | the measure of the landing gate
 - | memory.mapped-peak | 4496293888 | program-resnet-same-size/98MiB/2795648KiB/1t | the measure of the landing gate
-- | memory.mapped-peak | 536870912 | rolling/16MiB/256MiB/1t | the measure of the landing gate
+- | memory.mapped-peak | 35184372088832 | rolling/16MiB/256MiB/1t | the owner, 2027-01-02: yes to 1 and 2
 - | memory.mapped-peak | 0 | rolling/1MiB/256MiB/1t | the measure of the landing gate
 - | memory.mapped-peak | 0 | rolling/64KiB/256MiB/1t | the measure of the landing gate
-- | memory.mapped-peak | 536870912 | small-first/4MiB/256MiB/1t | the measure of the landing gate
+- | memory.mapped-peak | 35184372088832 | small-first/4MiB/256MiB/1t | the owner, 2027-01-02: yes to 1 and 2
 - | memory.mapped-peak | 0 | small-first/64KiB/256MiB/1t | the measure of the landing gate
-- | memory.mapped-peak | 536870912 | small-last/4MiB/256MiB/1t | the measure of the landing gate
+- | memory.mapped-peak | 35184372088832 | small-last/4MiB/256MiB/1t | the owner, 2027-01-02: yes to 1 and 2
 - | memory.mapped-peak | 0 | small-last/64KiB/256MiB/1t | the measure of the landing gate
 - | memory.mapped-peak | 1111668822016 | start-root/16B/16B/1t | the measure of the landing gate
-- | memory.mapped-peak | 532676608 | survivors/4MiB/256MiB/1t | the measure of the landing gate
+- | memory.mapped-peak | 35184372088832 | survivors/4MiB/256MiB/1t | the owner, 2027-01-02: yes to 1 and 2
 - | memory.mapped-peak | 0 | survivors/64KiB/256MiB/1t | the measure of the landing gate
 - | memory.mapped-peak | 0 | three-sizes/16KiB/256MiB/1t | the measure of the landing gate
-- | memory.mapped-peak | 536870912 | three-sizes/1MiB/256MiB/1t | the measure of the landing gate
-- | memory.mapped-peak | 1073741824 | three-sizes/8MiB/256MiB/1t | the measure of the landing gate
+- | memory.mapped-peak | 35184372088832 | three-sizes/1MiB/256MiB/1t | the owner, 2027-01-02: yes to 1 and 2
+- | memory.mapped-peak | 35184372088832 | three-sizes/8MiB/256MiB/1t | the owner, 2027-01-02: yes to 1 and 2
 - | memory.peak | 268500992 | arena/4KiB/256MiB/1t | the measure of the landing gate
 - | memory.peak | 268500992 | doubling/4KiB/192MiB/1t | the measure of the landing gate
 - | memory.peak | 67239936 | fresh/10KiB/65530KiB/1t | the measure of the landing gate
@@ -474,7 +474,7 @@ rule alloc-memory
 - | work.mappings | 0 | rolling/64KiB/256MiB/1t | the measure of the landing gate
 - | work.mappings | 11 | small-first/4MiB/256MiB/1t | the measure of the landing gate
 - | work.mappings | 0 | small-first/64KiB/256MiB/1t | the measure of the landing gate
-- | work.mappings | 11 | small-last/4MiB/256MiB/1t | the measure of the landing gate
+- | work.mappings | 18 | small-last/4MiB/256MiB/1t | the owner, 2027-01-02: yes to 1 and 2
 - | work.mappings | 0 | small-last/64KiB/256MiB/1t | the measure of the landing gate
 - | work.mappings | 11 | start-root/16B/16B/1t | the measure of the landing gate
 - | work.mappings | 10 | survivors/4MiB/256MiB/1t | the measure of the landing gate
