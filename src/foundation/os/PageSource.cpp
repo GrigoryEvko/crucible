@@ -15,6 +15,7 @@
 #include <foundation/core/Convert.h>
 #include <foundation/core/Fatal.h>
 #include <foundation/core/Report.h>
+#include <foundation/os/File.h>
 #include <foundation/os/FutexWords.h>
 #include <foundation/os/KernelFloor.h>
 #include <foundation/os/MapWords.h>
@@ -22,6 +23,7 @@
 #include <foundation/os/OpenFlags.h>
 #include <foundation/os/ProcessPath.h>
 #include <foundation/os/RangeEnd.h>
+#include <foundation/os/SchedWords.h>
 #include <foundation/os/Syscall.h>
 #include <foundation/os/Vdso.h>
 
@@ -888,6 +890,20 @@ core::Result<core::Unit, Errno> Reservation::grow(ByteCount bytes) noexcept {
 
 namespace {
 
+// False when the kernel can refuse to map a place again whose map it just ended: under a limit of the address space, and
+// when each commit counts against a limit of the host.  A host that does not tell its state counts as such a one.
+[[nodiscard]] bool can_map_an_ended_place() noexcept {
+    KernelLimit limit{};
+    bool const is_told =
+        unit_of(raw_syscall(key_of<Syscall::getrlimit>(), kLimitOfAddressSpace, static_cast<void const*>(&limit)))
+            .is_ok();
+    if (!is_told || limit.soft != ~std::uint64_t{0}) return false;
+    // The mode is one digit and a newline: 0 and 1 admit a commit with no such limit, and 2 does not.
+    core::FixedText<8> mode{};
+    if (detail::read_file_floor_("/proc/sys/vm/overcommit_memory", mode).is_err()) return false;
+    return mode.view() == core::TextView{"0\n"} || mode.view() == core::TextView{"1\n"};
+}
+
 // Maps the place of a refused move again, whose map the kernel ended.  A place that another map took since then, and a
 // refusal of the kernel, end the process.
 CRUCIBLE_COLD void map_lost_place(std::uint8_t* place, std::size_t bytes, Errno refused) noexcept {
@@ -909,6 +925,7 @@ core::Result<core::Unit, Errno> Reservation::move_pages_from(Reservation const& 
     std::uint8_t* const place = first_of_(to);
     std::size_t const bytes = to.size().raw();
     CRUCIBLE_FATAL_INVARIANT(from.size() == to.size());
+    if (!can_map_an_ended_place()) return core::err(Errno::enomem);
     // This advice only makes one page the first one that the kernel would swap, and the kernel refuses it for a locked map.
     CRUCIBLE_TRY(is_unlocked, unit_of(raw_syscall(key_of<Syscall::madvise>(), taken, page_bytes_, kAdviseCold)));
     static_cast<void>(is_unlocked);

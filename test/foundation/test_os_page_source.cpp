@@ -936,6 +936,21 @@ void test_move_of_locked_pages(::fixy::TestRunnerCtx const& test) {
     ::fixy::check::pass(test, "a move of locked pages is refused, and both ranges keep their bytes\n");
 }
 
+// With a limit of the address space, the kernel could end the map of the target and give no new one.  So the door refuses
+// the move before it does anything.  The limit here is far above the size of the process, so it refuses no map.
+void test_move_under_a_limit(::fixy::TestRunnerCtx const& test) {
+    constexpr ByteCount kRoom{std::size_t{1} << 32};
+    ::fixy::process::ChildReport const report = ::crucible::test::run_under_limit_as_is(test, kRoom, [test] noexcept {
+        PagesToMove pages{};
+        CRUCIBLE_TEST_ASSERT(test, pages.target.move_pages_from(pages.source, pages.from, pages.to).err()
+                                       == ::fixy::some(os::Errno::enomem));
+        CRUCIBLE_TEST_ASSERT(test, holds_each_page(pages.source.bytes_of(pages.whole_source), 0x51));
+        CRUCIBLE_TEST_ASSERT(test, holds_each_page(pages.target.bytes_of(pages.whole_target), 0x13));
+    });
+    ::crucible::test::require_clean_exit(test, report);
+    ::fixy::check::pass(test, "a move under a limit of the address space leaves the bytes of both ranges\n");
+}
+
 void test_move_of_pages(::fixy::TestRunnerCtx const& test) {
     PagesToMove pages{};
     CRUCIBLE_TEST_ASSERT(test, pages.target.move_pages_from(pages.source, pages.from, pages.to).is_ok());
@@ -2202,6 +2217,8 @@ int main() {
     test_grow_refusals(test);
     test_refused_move_of_a_grow(test);
     test_move_of_pages(test);
+    // qemu-user ignores a limit of the address space.
+    if constexpr (CRUCIBLE_TEST_UNDER_EMULATOR == 0) test_move_under_a_limit(test);
     test_move_of_locked_pages(test);
     test_refused_move_of_pages(test);
     test_try_unmap_ends_the_range(test);

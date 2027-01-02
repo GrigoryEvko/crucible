@@ -42,8 +42,9 @@
 //   At last the block stands past the last block of its space, and when that space is full, past the last one of the
 //   next space.
 //   A take gives no block, and the address 0, for more than 1 GiB, on a node past the ones with spaces, in a program that
-//   fills each space of its node, and on a host that refuses the address space, such as one with vm.overcommit_memory=2
-//   or with a limit of the address space.  The caller then asks the slabs and the span source
+//   fills each space of its node, and when the kernel refuses the memory.  A process that starts with a limit of its
+//   address space gets no reservation.  With vm.overcommit_memory=2, it gets the reservation, whose closed bytes count as
+//   no commit, and the kernel can refuse to open a piece of it.  The caller then asks the slabs and the span source
 //   (foundation/alloc/AmbientBlock.h).
 //
 // Address space
@@ -87,8 +88,10 @@
 //   they stay a block that nobody gives.
 //   The next large block on these granules meets the page faults that the chunk did not have, so a move adds no page fault
 //   to a program but the one of its mark (foundation/os/PlaceMark.h).
-//   Each move can add two mappings to the process, so a process makes at most kMostPageMoves of them.  A refusal of the
-//   kernel ends them for the process, and the chunk then gets its pages by page faults.
+//   Each move can add two mappings to the process, so a process makes at most kMostPageMoves of them.  A refusal ends them
+//   for the process, and the chunk then gets its pages by page faults.  The door of the move refuses each one under a limit
+//   of the address space and with vm.overcommit_memory=2, because the kernel could end the map of the chunk there and give
+//   no new one (Reservation::move_pages_from).
 //
 // Fork
 //   A child has the spaces and their blocks.  A space whose turn a thread of the parent had at the fork serves no take of

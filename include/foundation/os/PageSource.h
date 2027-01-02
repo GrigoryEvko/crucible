@@ -1013,9 +1013,13 @@ public:
     // another thread could come into the reservation, so the process ends.
     // The answer is einval on a kernel below 5.7, and for a source that the process locked in memory: up to some kernels,
     // the move ends the lock of the whole map of the source.
+    // The answer is enomem in the two states where the kernel can end the map of the target and then refuse each new map.
+    // One is a limit of the address space, which the process can set below its size.  The other one is
+    // vm.overcommit_memory=2, where a different process can take the committed bytes of the target in between.  The door
+    // asks for the two states before it does anything, so both ranges keep their bytes.
     // The target becomes a map of its own, so the process has at most two more maps for each move.  Two moves whose
     // sources and targets lie beside each other in the same order share one map.
-    // Complexity: two calls and one page fault.  Two ranges at whole counts of 2 MiB move one entry of the page tables for
+    // Complexity: six calls and one page fault.  Two ranges at whole counts of 2 MiB move one entry of the page tables for
     // each 2 MiB, also when they hold pages of 4 KiB.
     [[nodiscard]] core::Result<core::Unit, Errno> move_pages_from(Reservation const& source, CommittedRange const& from,
                                                                   CommittedRange const& to) noexcept;
