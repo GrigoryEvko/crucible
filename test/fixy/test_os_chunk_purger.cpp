@@ -635,6 +635,8 @@ void box_of_a_long_step_brings_the_next_look_soon(TestRunnerCtx const& test) {
     constexpr alloc::SizeClass kPageClass = alloc::SizeClass::constant<28>();
     // The case fills the boxes fewer than twelve times.
     constexpr std::size_t kBlocks = 2 * 12 * alloc::kBoxesOfHeap * std::size_t{alloc::kRunsOfBox};
+    // The wait doubles from kBoxWait up to the decay time, which takes eleven looks.
+    constexpr std::size_t kMostLooks = 32;
     ::fixy::Option<os::VdsoClockFunction> const before =
         ::fixy::time::plant_clock(test, ::fixy::some(&::fixy::time::read_planted_clock<&planted_time>));
     auto const reader = ::fixy::time::mint_clock_reader<::fixy::ClockSource_v::Monotonic>(test);
@@ -695,8 +697,10 @@ void box_of_a_long_step_brings_the_next_look_soon(TestRunnerCtx const& test) {
                 pass_time(next());
             CRUCIBLE_TEST_ASSERT(test, next() > pages::kBoxWait);
             // The steps of the purger go on up to the flip, and the flip does not end the looks.
-            while (next() != pages::kBoxWait)
+            std::size_t looks_to_flip = 0;
+            for (; looks_to_flip < kMostLooks && next() != pages::kBoxWait; ++looks_to_flip)
                 pass_time(next());
+            CRUCIBLE_TEST_ASSERT(test, looks_to_flip < kMostLooks && "a flip inside of a step brings an early look");
             run_two_slices();
             CRUCIBLE_TEST_ASSERT(test, is_box_full(heap));
             pass_time(pages::kBoxWait);
@@ -704,9 +708,9 @@ void box_of_a_long_step_brings_the_next_look_soon(TestRunnerCtx const& test) {
         }
         // A period with no box ends the looks, so an idle heap in the middle of its step wakes nobody.
         std::size_t looks = 0;
-        for (; looks < 32 && next() != pages::kHostChunkDecay; ++looks)
+        for (; looks < kMostLooks && next() != pages::kHostChunkDecay; ++looks)
             pass_time(next());
-        CRUCIBLE_TEST_ASSERT(test, looks < 32);
+        CRUCIBLE_TEST_ASSERT(test, looks < kMostLooks);
         release_each_second(1);
     }
     static_cast<void>(::fixy::time::plant_clock(test, before));
