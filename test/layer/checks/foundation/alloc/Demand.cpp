@@ -12,6 +12,7 @@
 #include <foundation/core/Grow.h>
 #include <foundation/core/List.h>
 #include <foundation/core/Ref.h>
+#include <foundation/core/SlotMap.h>
 #include <foundation/core/SmallList.h>
 #include <foundation/core/Text.h>
 
@@ -439,5 +440,24 @@ static_assert(bound_part<RowedShelf, EmptyHand, EmptyHand, SharedLimit<SmallerCo
               == MemoryBound{.heap = core::ByteCount{8 * kRowedBox + 8 * 10 + 16 * 8}});
 // The walk of one content alone still takes the most rows of each.
 static_assert(most_memory_of<Rowed>().heap == block_bytes(core::ByteCount{std::size_t{8 * 1000}}));
+
+namespace demand_check {
+
+// A slot map has a bound in an owner that states the most slots of its mint: its values, and the one
+// block of the values, of the free indexes and of the generations.  A map of Boxes adds their blocks.
+struct SlotTag final {};
+struct SlotBrand final {};
+struct SlotOwner final {
+    static constexpr core::ElementCount most_rows{std::size_t{12}};
+};
+template <class T>
+using SlotsWithin = PartWithin<core::SlotMap<T, SlotTag, SlotBrand>, SlotOwner>;
+constexpr core::ByteCount kSlotBlock = block_bytes(core::ByteCount{std::size_t{12 * (8 + 4 + 4)}});
+
+}  // namespace demand_check
+static_assert(bound_part<SlotsWithin<std::uint64_t>>().contents.raw() == 12
+              && bound_part<SlotsWithin<std::uint64_t>>().memory == MemoryBound{.heap = kSlotBlock});
+static_assert(bound_part<SlotsWithin<core::Box<Inner>>, EmptyHand, EmptyHand>().memory.heap.raw()
+              == kSlotBlock.raw() + 12 * 896);
 
 }  // namespace foundation::alloc

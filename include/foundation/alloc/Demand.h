@@ -38,8 +38,9 @@
 //
 //   The count holds for each such block of the class and of its members, up to a member
 //   whose class states its own.  The code that builds the class proves the count.  The state
-//   of the owner tells the slots of a count of rows (slots_for).  An owner that grows holds an
-//   old and a new block at one time, so its state gives no slots, and it has no bound.
+//   of the owner tells the slots of a count of rows: slots_for, or freed_slots_for for an owner
+//   whose doors end single elements.  An owner that grows holds an old and a new block at one
+//   time, so its state gives no slots, and it has no bound.
 //
 // Statement
 //   A class whose blocks the walk cannot read states them itself, in one of two forms:
@@ -470,9 +471,25 @@ inline constexpr MemoryAnswer kept_memory_v = read_memory_<T, Rows, Content, Nes
 template <class State>
 concept OneConstantBlock = core::detail::ConstantStorage<typename State::facts> && core::detail::ShowsOneBlock<State>;
 template <class State>
-concept OneBlockOfRows = core::detail::ShowsOneBlock<State> && requires(core::ElementCount rows) {
+concept KeepsEachElement = requires(core::ElementCount rows) {
     { State::slots_for(rows) } noexcept -> std::same_as<core::ElementCount>;
 };
+template <class State>
+concept EndsSingleElements = requires(core::ElementCount rows) {
+    { State::freed_slots_for(rows) } noexcept -> std::same_as<core::ElementCount>;
+};
+template <class State>
+concept OneBlockOfRows = core::detail::ShowsOneBlock<State> && (KeepsEachElement<State> || EndsSingleElements<State>);
+
+// The slots of the one block of the state with at most rows elements.
+template <OneBlockOfRows State>
+[[nodiscard]] consteval core::ElementCount slots_of_rows_(core::ElementCount rows) {
+    if constexpr (KeepsEachElement<State>) {
+        return State::slots_for(rows);
+    } else {
+        return State::freed_slots_for(rows);
+    }
+}
 
 // The slots of the block of a state, and the bytes of its layout.  No block has more slots than
 // the largest layout has bytes, so a larger count of rows gets no arithmetic.
@@ -498,7 +515,7 @@ template <class State, std::size_t Rows>
     } else if constexpr (Rows > kMaxBlockBytes) {
         return BlockSize{.gap = WalkGap::too_large};
     } else {
-        constexpr core::ElementCount slots = State::slots_for(core::ElementCount{Rows});
+        constexpr core::ElementCount slots = slots_of_rows_<State>(core::ElementCount{Rows});
         if (Facts::count::check(slots.raw()).is_none()) return BlockSize{.gap = WalkGap::too_large};
         return BlockSize{.slots = slots.raw(), .bytes = Facts::bytes_of(slots).raw()};
     }

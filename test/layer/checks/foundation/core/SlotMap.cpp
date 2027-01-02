@@ -5,6 +5,7 @@
 #include <foundation/ByteSeal.h>
 #include <foundation/IdBatch.h>
 #include <foundation/Linear.h>
+#include <foundation/alloc/PlaceFacts.h>
 #include <foundation/core/Region.h>
 #include <foundation/core/Verbs.h>
 
@@ -285,7 +286,8 @@ static_assert(are_brands_of_two_mints_apart());
 // The surface of the map and its walk is closed over the shared verbs and
 // the names of the family.
 inline constexpr TextView slot_map_names{"element_type key_type insert insert_with_key remove is_empty expect_empty "
-                                         "capacity for_each_value for_each_key admit word_type word"};
+                                         "capacity for_each_value for_each_key admit word_type word place_size "
+                                         "place_facts_of no_loss"};
 CRUCIBLE_CLOSED_SURFACE(slot_map_names, HandleMap<int>);
 CRUCIBLE_CLOSED_SURFACE(slot_map_names, HandleKey);
 CRUCIBLE_CLOSED_SURFACE(slot_map_names, HandleMap<LinearToken, std::uint8_t>);
@@ -335,6 +337,13 @@ static_assert(StorageOf<Line, std::uint32_t>::offset_of<2>(ElementCount{3}) == 1
 static_assert(StorageOf<Line, std::uint32_t>::bytes_of(ElementCount{3}).raw() == 256);
 static_assert(StorageOf<std::uint8_t, std::uint8_t>::alignment == 4);
 static_assert(StorageOf<std::uint64_t, std::uint8_t>::alignment == 8 && StorageOf<Line, std::uint8_t>::alignment == 64);
+
+// The facts of a map as a part that holds values.  Its type alone has no count of slots.  The check
+// file of foundation/alloc/Demand.h has the bound of a map in an owner that states the most slots.
+using WordMap = SlotMap<std::uint64_t, HandleTag, MapBrand>;
+static_assert(::foundation::alloc::StatesPlacesOfSize<WordMap> && !::foundation::alloc::StatesPlaces<WordMap>);
+static_assert(WordMap::place_facts_of(WordMap::place_size{12})
+              == ::foundation::alloc::PlaceFacts{.places = ElementCount{std::size_t{12}}});
 
 }  // namespace detail::slot_map_checks
 

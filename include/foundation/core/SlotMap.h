@@ -212,6 +212,7 @@
 #include <foundation/NoObject.h>
 #include <foundation/Platform.h>
 #include <foundation/Transfer.h>
+#include <foundation/alloc/PlaceFacts.h>
 #include <foundation/core/ArenaTag.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/Atomic.h>
@@ -479,6 +480,8 @@ struct SlotMapState : SlotMapSlots<T, Generation> {
     // indexes, then the generations.  The take of a mint and the give at the end of a
     // map read these facts (the facts of foundation/core/Storage.h).
     using facts = SharedRuns<Place, 1, T, std::uint32_t, Generation>;
+    // The mint takes one slot for each row, and a remove ends a single value (foundation/core/Storage.h).
+    [[nodiscard]] static consteval ElementCount freed_slots_for(ElementCount rows) noexcept { return rows; }
 
     [[nodiscard]] static constexpr SlotMapState emptied(SlotMapState const& state) noexcept {
         SlotMapState::refuse_lent_change_(state);
@@ -858,6 +861,19 @@ class [[nodiscard]][[= ::foundation::linear::linear_when<::foundation::linear::i
 public:
     using element_type = T;
     using key_type = SlotKey<Tag, Brand>;
+
+    // The facts of a map of so many slots as a part that holds values (foundation/alloc/PlaceFacts.h).
+    // One owner inserts and removes, and each value ends at a time of its own.  An insert with no free
+    // slot gives the value back.
+    using place_size = Quantity<unit::Element, std::uint32_t>;
+    [[nodiscard]] static constexpr ::foundation::alloc::PlaceFacts place_facts_of(place_size slots) noexcept {
+        return ::foundation::alloc::PlaceFacts{
+            .places = ElementCount{std::size_t{slots.raw()}},
+            .order = ::foundation::alloc::EndOrder::none,
+            .when_full = ::foundation::alloc::FullAnswer::refuses,
+        };
+    }
+    static constexpr ::foundation::alloc::NoLoss no_loss = ::foundation::alloc::NoLoss::starter_keeps_content;
 
     // The empty map of no slot.  It holds no storage, and each insert gives
     // Full.

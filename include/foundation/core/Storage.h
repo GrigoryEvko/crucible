@@ -77,6 +77,10 @@
 //                                  (foundation/alloc/Demand.h).  An owner that grows holds
 //                                  an old and a new block at one time, so it has no such
 //                                  function
+//     freed_slots_for(rows)        the same count for an owner whose doors end single
+//                                  elements while the block stays, such as a slot map.  It
+//                                  stands in place of slots_for: the plugin reads slots_for
+//                                  as the fact that each element stays until its owner ends
 //
 //   OwnerBlocks reads the facts from the type of the state, and the first element and
 //   the count from the state.  Its two gives are private.  So no owner writes facts,
