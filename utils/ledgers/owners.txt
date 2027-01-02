@@ -55,6 +55,7 @@ bench/bench_meta_log.cpp | memory-call | 1 | (anonymous namespace)::memcpy_three
 bench/memory_glibc.cpp | memory-call | 1 | bench_memory_glibc_compare(const void*, const void*, std::size_t): __builtin_memcmp | the row measures the raw call as a reference
 bench/memory_glibc.cpp | memory-call | 1 | bench_memory_glibc_copy(void*, const void*, std::size_t): memcpy | the row measures the raw call as a reference
 bench/memory_glibc.cpp | memory-call | 1 | bench_memory_glibc_fill(void*, int, std::size_t): memset | the row measures the raw call as a reference
+bench/memory_glibc.cpp | memory-call | 1 | bench_memory_glibc_find_byte(const char*, std::size_t, char): memchr | the row measures the raw call as a reference
 bench/memory_glibc.cpp | memory-call | 1 | bench_memory_glibc_move(void*, const void*, std::size_t): memmove | the row measures the raw call as a reference
 bench/memory_ours.cpp | memory-call | 1 | bench_memory_ours_compare(const void*, const void*, std::size_t): __builtin_memcmp | the row measures the raw call as a reference
 bench/memory_ours.cpp | memory-call | 1 | bench_memory_ours_copy(void*, const void*, std::size_t): memcpy | the row measures the raw call as a reference
