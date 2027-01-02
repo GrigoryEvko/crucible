@@ -19,6 +19,7 @@
 #include "bench_harness.h"
 #include "../test/context_rig.h"
 #include "../test/trace_rig.h"
+#include "../vessel/torch/entry_slots.h"
 #include "../vessel/torch/vessel_api.h"
 
 #include <foundation/effects/Effect.h>
@@ -249,16 +250,26 @@ enum class ScalarOps : std::uint8_t {
 };
 constexpr uint32_t kScalarOp = 4;
 
-// What the ops of a cycle hold: the source of their input, and the data scalars,
-// which the replay of an op binds.
+// The scalars of the ops of a cycle past the inline slots of an entry.  An op with such a
+// scalar gives its tail to the Vigil before its dispatch.
+enum class TailLoad : std::uint8_t {
+    None,
+    Structural,  // nine structural scalars, as a convolution has
+    WithData,  // five structural scalars and then two data scalars, as a fused optimizer step has
+};
+
+// What the ops of a cycle hold: the source of their input, the data scalars,
+// which the replay of an op binds, and the scalars of their tail.
 struct OpLoad final {
     InputSource source;
     ScalarCount scalars = ::fixy::index<0>();
     ScalarOps scalar_ops = ScalarOps::Each;
+    TailLoad tail = TailLoad::None;
 
     constexpr OpLoad(InputSource input) noexcept : source{input} {}
     constexpr OpLoad(ScalarCount count, ScalarOps ops) noexcept
         : source{InputSource::PreviousOutput}, scalars{count}, scalar_ops{ops} {}
+    constexpr OpLoad(TailLoad tail_load) noexcept : source{InputSource::PreviousOutput}, tail{tail_load} {}
 
     // The count of the data scalars of the op at op_idx.
     [[nodiscard]] constexpr ScalarCount scalars_of(uint32_t op_idx) const noexcept {
@@ -277,6 +288,26 @@ void put_data_scalars(TraceRing::Entry& built, ScalarCount count) noexcept {
     }
     built.num_scalar_args = ::fixy::wrapping_narrow<std::uint8_t>(count.raw());
     built.set_data_slots(data);
+}
+
+// The scalars of an op with a tail, as the record path of the vessel collects them.
+[[nodiscard]] vessel::ScalarArgs<true> tailed_args(TailLoad tail) noexcept {
+    vessel::ScalarArgs<true> args{};
+    const int64_t structural = tail == TailLoad::Structural ? 9 : 5;
+    for (int64_t value = 1; value <= structural; ++value)
+        args.push(value, ScalarType2::INT, ScalarRole::STRUCTURAL);
+    if (tail == TailLoad::WithData) {
+        args.push(::fixy::bit_cast<int64_t>(0.5), ScalarType2::FLOAT, ScalarRole::DATA);
+        args.push(::fixy::bit_cast<int64_t>(0.25), ScalarType2::FLOAT, ScalarRole::DATA);
+    }
+    return args;
+}
+
+// Gives the tail of the next op to the Vigil, when the ops of the cycle have one.
+void give_tail(Vigil& vigil, OpLoad load) noexcept {
+    if (load.tail == TailLoad::None) return;
+    vessel::give_scalar_tail(vigil.op_record_stack(vigil.mint_producer_context()), tailed_args(load.tail),
+                             vessel::TensorOverflow{});
 }
 
 // The iteration whose addresses the parameters have.  No iteration of the
@@ -301,7 +332,11 @@ OpData make_op(uint32_t iter, uint32_t op_idx, OpLoad load = InputSource::Previo
                                                       built.shape_hash = SHAPE.at(slot);
                                                       built.num_inputs = (op_idx == 0) ? 0 : 1;
                                                       built.num_outputs = 1;
-                                                      put_data_scalars(built, load.scalars_of(op_idx));
+                                                      if (load.tail == TailLoad::None)
+                                                          put_data_scalars(built, load.scalars_of(op_idx));
+                                                      else
+                                                          vessel::write_scalar_slots(built, tailed_args(load.tail),
+                                                                                     vessel::TensorOverflow{});
                                                       return built;
                                                   }},
                   .records = SealedRecords<2>{std::move(records)}};
@@ -331,6 +366,7 @@ Cycle cycle_of(Ops const&&) = delete("the View points into the array, and a temp
 void feed_record(Vigil& vigil, uint32_t iter, OpLoad load) {
     for (uint32_t i = 0; i < NUM_OPS; i++) {
         auto d = make_op(iter, i, load);
+        give_tail(vigil, load);
         (void)vigil.record_op(certify_synthetic_op(d.entry, d.records));
     }
 }
@@ -338,6 +374,7 @@ void feed_record(Vigil& vigil, uint32_t iter, OpLoad load) {
 void feed_trigger(Vigil& vigil, uint32_t iter, OpLoad load) {
     for (uint32_t i = 0; i < IterationDetector::K; i++) {
         auto d = make_op(iter, i, load);
+        give_tail(vigil, load);
         (void)vigil.record_op(certify_synthetic_op(d.entry, d.records));
     }
 }
@@ -355,6 +392,7 @@ void wait_region_published(Vigil& vigil) {
     uint32_t unexpected_results = 0;
     for (uint32_t i = 0; i < K; i++) {
         auto d = make_op(iter, i, load);
+        give_tail(vigil, load);
         const auto r = vigil.dispatch_op(certify_synthetic_op(d.entry, d.records));
         unexpected_results += static_cast<uint32_t>(r.is_compiled());
     }
@@ -362,6 +400,7 @@ void wait_region_published(Vigil& vigil) {
 
     for (uint32_t i = K; i < NUM_OPS; i++) {
         auto d = make_op(iter, i, load);
+        give_tail(vigil, load);
         const auto r = vigil.dispatch_op(certify_synthetic_op(d.entry, d.records));
         unexpected_results += static_cast<uint32_t>(r.is_record());
     }
@@ -541,6 +580,27 @@ struct CompiledVigil {
 constexpr auto dispatch_cycle = [] [[gnu::noinline]] (CompiledVigil & row) noexcept {
     for (const OpData& d : row.cycle) {
         auto r = row.vigil.dispatch_op(certify_synthetic_op(d.entry, d.records));
+        bench::do_not_optimize(r);
+    }
+};
+
+// A COMPILED row whose ops have a tail.  It holds the claim of the producer, as the adapter
+// holds it for a whole window, and the scalars that the adapter collects for each op.
+struct CompiledWithTail {
+    CompiledVigil compiled;
+    VigilFgCtx fg;
+    vessel::ScalarArgs<true> args;
+
+    CompiledWithTail(TailLoad tail, ::fixy::AffinityMask const& pipeline_cores) noexcept
+        : compiled{tail, pipeline_cores}, fg{compiled.vigil.mint_producer_context()}, args{tailed_args(tail)} {}
+};
+
+// The body of a row of one iteration of ops with a tail: the give of the tail and the
+// dispatch of each op.
+constexpr auto dispatch_tailed_cycle = [] [[gnu::noinline]] (CompiledWithTail & row) noexcept {
+    for (const OpData& d : row.compiled.cycle) {
+        vessel::give_scalar_tail(row.compiled.vigil.op_record_stack(row.fg), row.args, vessel::TensorOverflow{});
+        auto r = row.compiled.vigil.dispatch_op(certify_synthetic_op(d.entry, d.records));
         bench::do_not_optimize(r);
     }
 };
@@ -1160,6 +1220,23 @@ int main() {
     add_bound_scalars({::fixy::index<1>(), ScalarOps::Each}, NUM_OPS, "dispatch_op [8-op iteration, a scalar each]");
     add_bound_scalars({::fixy::index<3>(), ScalarOps::Each}, NUM_OPS * 3,
                       "dispatch_op [8-op iteration, 3 scalars each]");
+
+    // The same cycle with a tail for each op.  In a training step of ResNet-50, about four ops
+    // of ten have one: each convolution and each batch norm, and their backward ops.
+    const auto add_tailed = [&reports, &pipeline_cores](TailLoad tail, std::size_t bound, ::fixy::TextView name) {
+        bench::add_report(reports, [&] {
+            auto home = bench::build_row_home(
+                [&pipeline_cores, tail]() noexcept { return CompiledWithTail{tail, pipeline_cores}; },
+                dispatch_tailed_cycle);
+            CRUCIBLE_BENCH_CHECK(home->state.compiled.unexpected_results == 0);
+            CRUCIBLE_BENCH_CHECK(count_bound_scalars(home->state.compiled.vigil) == bound);
+            bench::Report report = bench::run(name, *home);
+            CRUCIBLE_BENCH_CHECK(home->state.compiled.vigil.diverged_count() == 0);
+            return report;
+        }());
+    };
+    add_tailed(TailLoad::Structural, 0, "dispatch_op [8-op iteration, a structural tail each]");
+    add_tailed(TailLoad::WithData, NUM_OPS * 2, "dispatch_op [8-op iteration, a tail with 2 data scalars each]");
 
     // Each body dispatches the op after the matched position of the last
     // result, so each body waits for that position.  The row times the path
