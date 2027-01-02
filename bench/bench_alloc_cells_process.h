@@ -283,6 +283,11 @@ struct TurnCounts final {
 // Runs a cell of threads in turns (bench_alloc_cells_turns.cpp).
 [[nodiscard]] TurnCounts run_in_turns(Cell const& cell) noexcept;
 
+// Writes one word at each step of the first bytes of a block (bench_alloc_cells_programs.cpp).
+void write_words(::foundation::UnwrittenBytes<kNatural> const& block, std::size_t bytes, std::size_t step) noexcept;
+// Ends the program when write_words does not know the address of a block.
+void check_address() noexcept;
+
 // The values of the cell of a program of real size, and of one that writes a part of
 // its blocks.
 struct ProgramCounts final {

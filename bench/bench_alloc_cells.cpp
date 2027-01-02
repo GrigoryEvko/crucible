@@ -1174,8 +1174,8 @@ struct CallsAnswer final {
     constexpr std::uint64_t kWrites = kGibibyte;
     constexpr std::uint64_t kCountedPairs = 7000;
     if (replays_program(cell.pattern)) return 5;
-    // From a run of the cell that writes each byte.
-    if (writes_a_part(cell.pattern)) return 40;
+    // From a run of the cell that writes each page.
+    if (writes_a_part(cell.pattern)) return 8;
     // From a run of each cell with 8 threads in turns.
     if (runs_in_turns(cell.pattern)) return cell.pattern == Pattern::mix_work ? 12 : 5;
     std::uint64_t const written = cell.size.raw() * rounds_of(cell);

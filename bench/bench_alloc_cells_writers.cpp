@@ -2,14 +2,14 @@
 // (bench_alloc_cells_table.h, the patterns writes_...).
 //
 // Work
-//   The blocks have drawn sizes from 4 MiB to one byte less than 256 MiB, as many of
+//   The blocks have drawn sizes from 4 MiB to one byte less than 64 MiB, as many of
 //   each power of two.  The program takes them until the total stands.  Then each step
 //   draws a size, gives drawn blocks back until the total has room, and takes and
 //   writes the new block.  Each program has the same takes and gives, so only the
 //   written part differs.
-//   The part starts at the first byte: one word, a tenth, a half, or each byte.  In the
-//   mixed program, a draw makes about each second block a full one, and the others get
-//   one word.
+//   The part starts at the first byte: one word, a tenth, a half, or the whole block.  The
+//   program writes one word into each page of it.  In the mixed program, a draw makes
+//   about each second block a full one, and the others get one word.
 //
 // Values
 //   An allocator can place the blocks as if each one were full.  Then a program that
@@ -27,7 +27,6 @@
 
 #include "bench_alloc_cells_process.h"
 #include "bench_alloc_cells_table.h"
-#include "bench_alloc_cells_unwritten.h"
 
 namespace alloc_cells {
 
@@ -37,7 +36,10 @@ constexpr std::size_t kSteps = 2000;
 // The steps from one reading of the process to the next one.
 constexpr std::size_t kStepsOfReading = 50;
 constexpr std::size_t kMostLive = 1024;
-constexpr MixedSizes kSizes{.least = 4 * kMebibyte, .powers = 6};
+constexpr MixedSizes kSizes{.least = 4 * kMebibyte, .powers = 4};
+constexpr std::size_t kPageBytes = 4096;
+
+using Unwritten = ::foundation::UnwrittenBytes<kNatural>;
 
 // The slots of the blocks, for MixedBlocks.
 class PartlyWritten final {
@@ -51,7 +53,7 @@ public:
 
     [[nodiscard]] Unwritten take(std::size_t bytes) noexcept {
         Unwritten block = ::foundation::mint_aligned_bytes(kCtx.cap().alloc, block_bytes(bytes));
-        write_first(block, written_of_(bytes));
+        write_words(block, written_of_(bytes), kPageBytes);
         live_ += bytes;
         live_peak_ = ::fixy::max(live_peak_, live_);
         return block;

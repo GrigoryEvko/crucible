@@ -102,9 +102,9 @@ enum class Pattern : std::uint8_t {
     program_gpt2_same_length,
     program_gpt2_new_lengths,
     program_bert_new_lengths,
-    // Large blocks of many sizes, from a 64th of the size to less than the size.  A
+    // Large blocks of many sizes, from a 16th of the size to less than the size.  A
     // drawn block goes for each one that needs its room, and the program writes a part
-    // of each block: one word, a tenth, a half, each byte, or each byte of about every
+    // of each block: one word, a tenth, a half, each page, or each page of about every
     // second one and one word of the others (bench_alloc_cells_writers.cpp).
     writes_word,
     writes_tenth,
@@ -281,7 +281,7 @@ consteval void add_writers(CellTable& table) {
     for (Pattern const pattern :
          ::fixy::FixedArray<Pattern, 5>{Pattern::writes_word, Pattern::writes_tenth, Pattern::writes_half,
                                         Pattern::writes_all, Pattern::writes_mixed})
-        add_cell(table, pattern, 256 * kMebibyte, kGibibyte);
+        add_cell(table, pattern, 64 * kMebibyte, 256 * kMebibyte);
 }
 
 [[nodiscard]] consteval CellTable make_cells() {
