@@ -8270,6 +8270,18 @@ foundation_test(test_core_fixed_heap_array)
 # row, and ends the process at a row that it does not hold.
 foundation_test(test_core_chunk_queue)
 crucible_counted_heap_test(test_core_chunk_queue)
+# The owners that go on after a refused block: a masked array, columns in runs, a ChunkQueue
+# beside an oracle, a bump arena with an early first block and the commits of an epoch arena.
+# Each door to the memory goes to a wrapper of the test, which refuses the requests of a case.
+# The names are the symbols of the doors, so a door with another signature fails the link.
+foundation_test(test_core_refused_takes)
+target_link_libraries(test_core_refused_takes PRIVATE fixy)
+foreach(_door
+    _ZN10foundation4core6detail20heap_try_take_words_ENS1_12RawDoorWords5BytesENS2_9AlignmentE
+    _ZN10foundation4core6detail15heap_ask_again_ENS1_12RawDoorWords5BytesENS2_9AlignmentE
+    _ZN10foundation2os11Reservation6commitERKNS0_13ReservedRangeE)
+  target_link_options(test_core_refused_takes PRIVATE "-Wl,--wrap=${_door}")
+endforeach()
 # A queue does not copy and does not move, its append takes the allocation
 # capability, and a const queue has no writer and gives no front.  The rows of a
 # chunk are a power of two, and a column copies by its bytes.
@@ -8291,6 +8303,17 @@ foundation_neg_compile_test(neg_core_chunk_queue_append_without_allocation_marke
 foundation_neg_compile_test(neg_core_chunk_queue_append_to_const
   "passing .const foundation::core::ChunkQueue<8, int>. as .this. argument discards qualifiers"
   "in call to .void foundation::core::ChunkQueue<N, Ts>::append")
+# A caller reads the result of a try append.  A cut consumes its blocks, and only the
+# blocks cut, so no queue takes the blocks of another one.
+foundation_neg_compile_test(neg_core_chunk_queue_refusal_dropped
+  "ignoring return value of .foundation::core::Result<foundation::core::Unit, foundation::alloc::AllocError> foundation::core::ChunkQueue<N, Ts>::try_append"
+  "declared with attribute .nodiscard.")
+foundation_neg_compile_test(neg_core_chunk_queue_cut_with_named_blocks
+  "passing .foundation::core::ChunkQueue<8, int>::FrontBlocks. as .this. argument discards qualifiers"
+  "in call to .foundation::core::ChunkQueue<N, Ts> foundation::core::ChunkQueue<N, Ts>::FrontBlocks::cut\\(\\) &&")
+foundation_neg_compile_test(neg_core_chunk_queue_cut_by_another_queue
+  ".class foundation::core::ChunkQueue<8, int>. has no member named .cut."
+  "neg_core_chunk_queue_cut_by_another_queue.cpp:15:")
 foundation_neg_compile_test(neg_core_chunk_queue_rows_not_power_of_two
   "template constraint failure for .template<long unsigned int N, class ... Ts>  requires  ChunkColumnSet<N, Ts ...> class foundation::core::ChunkQueue."
   "required for the satisfaction of .ChunkRowCount<N>. \\[with N = 12\\]")
@@ -9510,6 +9533,13 @@ foundation_neg_compile_test(neg_core_heap_columns_in_runs_of_no_row
   "the expression .RunRows > 0 \\[with RunRows = 0\\]. evaluated to .false.")
 foundation_neg_compile_test(neg_core_heap_columns_in_runs_init_writes
   "no matching function for call to .mint_heap_columns_in_runs<2>\\("
+  "InitOnlyReads<")
+# The try form takes the arguments of the plain mint in runs.
+foundation_neg_compile_test(neg_core_heap_columns_try_in_runs_of_no_row
+  "no matching function for call to .try_mint_heap_columns_in_runs<0>\\("
+  "the expression .RunRows > 0 \\[with RunRows = 0\\]. evaluated to .false.")
+foundation_neg_compile_test(neg_core_heap_columns_try_in_runs_init_writes
+  "no matching function for call to .try_mint_heap_columns_in_runs<2>\\("
   "InitOnlyReads<")
 
 # try_mint_heap_columns takes the inits of mint_heap_columns, and an init that
@@ -10941,6 +10971,13 @@ foundation_neg_compile_test(neg_core_masked_array_copied
 foundation_neg_compile_test(neg_core_masked_array_element_not_default_constructible
   "no matching function for call to .mint_masked_array<NoDefault>\\(foundation::core::Alloc, foundation::core::MaskedCount\\)."
   "the expression .is_nothrow_default_constructible_v<T> \\[with T = NoDefault\\]. evaluated to .false.")
+# The try form takes the element and the count of the plain mint.
+foundation_neg_compile_test(neg_core_masked_array_try_element_not_default_constructible
+  "no matching function for call to .try_mint_masked_array<NoDefault>\\(foundation::core::Alloc, foundation::core::MaskedCount\\)."
+  "the expression .is_nothrow_default_constructible_v<T> \\[with T = NoDefault\\]. evaluated to .false.")
+foundation_neg_compile_test(neg_core_masked_array_try_plain_count
+  "use of deleted function .void foundation::core::try_mint_masked_array\\(Marker, ElementCount\\)"
+  "check a count at its boundary with MaskedCount::check")
 # view() of a MaskedArray gives a View of the const elements, so two Views of
 # one array write no element.
 foundation_neg_compile_test(neg_core_masked_array_two_mutable_views

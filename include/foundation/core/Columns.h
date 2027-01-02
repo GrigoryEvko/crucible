@@ -40,6 +40,10 @@
 //                       and the pages of the columns fill as those of the
 //                       owner go.  The last run can be shorter.  A count of
 //                       zero calls nothing
+//   try_mint_heap_columns_in_runs<RunRows>(alloc, count, after_run, inits...)
+//                       the same rows, or the AllocError of the first refused
+//                       column.  Then no init and no after_run ran, so the
+//                       owner of the rows still holds them
 //   Order of the calls: the mint builds the columns one after the other.  It
 //   calls the first init for each position in order, then the second init for
 //   each position, and so on.  So an init only reads: the mint calls it as a
@@ -304,6 +308,13 @@ template <class... Refused, class Marker, class... Inits>
     requires(sizeof...(Refused) == 0) && CanMintHeapColumns<Marker, Inits...>
 [[nodiscard]] HeapColumnsTake<Inits...> try_mint_heap_columns(Marker allocation, ElementCount count,
                                                               Inits... inits) noexcept;
+
+// The try mint of a HeapColumns in runs.  HeapColumns names it as a friend, and
+// this header defines it after HeapColumns.
+template <std::size_t RunRows, class... Refused, class Marker, class AfterRun, class... Inits>
+    requires(sizeof...(Refused) == 0) && CanMintHeapColumnsInRuns<RunRows, Marker, AfterRun, Inits...>
+[[nodiscard]] HeapColumnsTake<Inits...> try_mint_heap_columns_in_runs(Marker allocation, ElementCount count,
+                                                                      AfterRun after_run, Inits... inits) noexcept;
 
 // The door of the columns to the key of the frame doors (the doors of the
 // owners above foundation/core/Frame.h).  Its members are private, and
@@ -652,6 +663,10 @@ class [[nodiscard]][[= ::foundation::transfer::by_arguments{}]] HeapColumnsOf fi
         requires(sizeof...(Refused) == 0) && CanMintHeapColumns<Marker, Inits...>
     friend HeapColumnsTake<Inits...> try_mint_heap_columns(Marker allocation, ElementCount count,
                                                            Inits... inits) noexcept;
+    template <std::size_t RunRows, class... Refused, class Marker, class AfterRun, class... Inits>
+        requires(sizeof...(Refused) == 0) && CanMintHeapColumnsInRuns<RunRows, Marker, AfterRun, Inits...>
+    friend HeapColumnsTake<Inits...> try_mint_heap_columns_in_runs(Marker allocation, ElementCount count,
+                                                                   AfterRun after_run, Inits... inits) noexcept;
 
     constexpr explicit HeapColumnsOf(Columns&& columns) noexcept : columns_{static_cast<Columns&&>(columns)} {}
 
@@ -771,7 +786,16 @@ class [[nodiscard]][[= ::foundation::transfer::by_arguments{}]] HeapColumnsOf fi
         if (count == 0) {
             return HeapColumnsOf{};
         }
-        Record<FreshColumn<Ts>...> fresh = expect_fresh_columns_(alloc, count);
+        return start_runs_<RunRows>(expect_fresh_columns_(alloc, count), count, after_run, std::index_sequence<Is...>{},
+                                    inits...);
+    }
+
+    // count rows in runs, in the fresh storage of each column.  count is above
+    // zero.  Complexity: the cost of the runs.
+    template <std::size_t RunRows, class AfterRun, std::size_t... Is, class... Inits>
+    [[nodiscard]] static HeapColumnsOf start_runs_(Record<FreshColumn<Ts>...>&& fresh, std::size_t count,
+                                                   AfterRun& after_run, std::index_sequence<Is...> /*positions*/,
+                                                   Inits const&... inits) noexcept {
         Record<HeapCount<Ts>...> const counted{fresh.at(index<Is>()).count()...};
         return fill_runs_<RunRows>(count, after_run, counted.at(index<Is>())...,
                                    start_column_<Ts>(std::move(fresh.at(index<Is>())), inits)..., inits...);
@@ -809,6 +833,26 @@ class [[nodiscard]][[= ::foundation::transfer::by_arguments{}]] HeapColumnsOf fi
     // column, and O(count) calls of each init.
     template <class... Inits>
     [[nodiscard]] static auto try_build_(Alloc const& alloc, ElementCount count, Inits const&... inits) noexcept {
+        return try_fill_(alloc, count, [&](Record<FreshColumn<Ts>...>&& fresh) noexcept {
+            return fill_columns_(std::move(fresh), count.raw(), std::index_sequence_for<Ts...>{}, inits...);
+        });
+    }
+
+    // The same for the try mint in runs.  A refusal comes before the first call of
+    // after_run too.
+    template <std::size_t RunRows, class AfterRun, class... Inits>
+    [[nodiscard]] static auto try_build_in_runs_(Alloc const& alloc, ElementCount count, AfterRun& after_run,
+                                                 Inits const&... inits) noexcept {
+        return try_fill_(alloc, count, [&](Record<FreshColumn<Ts>...>&& fresh) noexcept {
+            return start_runs_<RunRows>(std::move(fresh), count.raw(), after_run, std::index_sequence_for<Ts...>{},
+                                        inits...);
+        });
+    }
+
+    // What fill builds in the fresh storage of each column, the columns of no row
+    // for a count of zero, or the AllocError of the first refused column.
+    template <class Fill>
+    [[nodiscard]] static auto try_fill_(Alloc const& alloc, ElementCount count, Fill const& fill) noexcept {
         using Built = Result<HeapColumnsOf, ::foundation::alloc::AllocError>;
         if (count.raw() == 0) {
             return Built{HeapColumnsOf{}};
@@ -817,8 +861,8 @@ class [[nodiscard]][[= ::foundation::transfer::by_arguments{}]] HeapColumnsOf fi
         if (taken.is_err()) [[unlikely]] {
             return Built{err(taken.err().value_or(::foundation::alloc::AllocError::out_of_memory))};
         }
-        Record<FreshColumn<Ts>...> fresh = std::move(taken).expect("a take with no error holds the storage");
-        return Built{fill_columns_(std::move(fresh), count.raw(), std::index_sequence_for<Ts...>{}, inits...)};
+        return Built{
+            ::foundation::linear::call_lent(fill, std::move(taken).expect("a take with no error holds the storage"))};
     }
 
     // Moves each part into the element of its column at position, below the
@@ -1026,6 +1070,18 @@ template <class... Refused, class Marker, class... Inits>
     requires(sizeof...(Refused) == 0) && CanMintHeapColumns<Marker, Inits...>
 HeapColumnsTake<Inits...> try_mint_heap_columns(Marker allocation, ElementCount count, Inits... inits) noexcept {
     return heap_columns_t<Inits...>::try_build_(allocation, count, inits...);
+}
+
+// The try form of mint_heap_columns_in_runs, as try_mint_heap_columns is the try form
+// of mint_heap_columns.  A refusal comes before the first call of an init and of
+// after_run, so the rows that after_run would end still stand.  Complexity: one
+// allocation for each column, O(count) calls of each init, and one call of after_run for
+// each run.
+template <std::size_t RunRows, class... Refused, class Marker, class AfterRun, class... Inits>
+    requires(sizeof...(Refused) == 0) && CanMintHeapColumnsInRuns<RunRows, Marker, AfterRun, Inits...>
+HeapColumnsTake<Inits...> try_mint_heap_columns_in_runs(Marker allocation, ElementCount count, AfterRun after_run,
+                                                        Inits... inits) noexcept {
+    return heap_columns_t<Inits...>::template try_build_in_runs_<RunRows>(allocation, count, after_run, inits...);
 }
 
 // The twins of the try mint, as the twins of the plain mint: an init that

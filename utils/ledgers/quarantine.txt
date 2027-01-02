@@ -918,6 +918,7 @@ test/foundation/ | enum-cast | 26 | - | a cast of a number into an enumeration w
 test/foundation/ | opted-out | 12 | ABI[linker-bounds-section] | -
 test/foundation/ | opted-out | 44 | ABI[linker-wrap-heap-door] | two tests count the calls of the allocation door and of the allocator of the C library behind it through the linker wrap, so the wrappers have the raw signatures of the six door functions and of the four C functions
 test/foundation/ | opted-out | 22 | ABI[linker-wrap-host-requests] | the test of the refused takes refuses the requests of the allocator to the host through the linker wrap, so the wrappers have the mangled names of the page source doors, with the door of a fresh span among them, and the C signature of the exit hook of a thread
+test/foundation/ | opted-out | 9 | ABI[linker-wrap-refused-takes] | one test refuses the requests of a case at the door of the heap and at the commit of reserved pages through the linker wrap, so the wrappers have the raw types of these two doors, and no door of the base refuses a request on demand
 test/foundation/ | opted-out | 1 | ORACLE[abort-of-libc] | ORACLE class.  The oracle child calls abort of the C library.  The end of the abort door must match its end: the signal 6 and the core flag of the kernel.  The child door makes each child not dumpable, so the kernel writes no core dump of either child.
 test/foundation/ | opted-out | 18 | ORACLE[differential-record-pack] | -
 test/foundation/ | opted-out | 88 | ORACLE[differential-scalar-family] | the std forms that the differential test of the Scalar family compares with
@@ -1054,6 +1055,7 @@ test/foundation/ | region | 1 | ABI[kernel-pages-map] | the entry view_entry.cpp
 test/foundation/ | region | 1 | ABI[linker-bounds-section] | -
 test/foundation/ | region | 1 | ABI[linker-wrap-heap-door] | two tests count the calls of the allocation door and of the allocator of the C library behind it through the linker wrap, so the wrappers have the raw signatures of the six door functions and of the four C functions
 test/foundation/ | region | 1 | ABI[linker-wrap-host-requests] | the test of the refused takes refuses the requests of the allocator to the host through the linker wrap, so the wrappers have the mangled names of the page source doors and the C signature of the exit hook of a thread
+test/foundation/ | region | 1 | ABI[linker-wrap-refused-takes] | one test refuses the requests of a case at the door of the heap and at the commit of reserved pages through the linker wrap, so the wrappers have the raw types of these two doors, and no door of the base refuses a request on demand
 test/foundation/ | region | 1 | ORACLE[abort-of-libc] | ORACLE class.  The oracle child calls abort of the C library.  The end of the abort door must match its end: the signal 6 and the core flag of the kernel.  The child door makes each child not dumpable, so the kernel writes no core dump of either child.
 test/foundation/ | region | 1 | ORACLE[differential-record-pack] | -
 test/foundation/ | region | 1 | ORACLE[differential-scalar-family] | the std forms that the differential test of the Scalar family compares with

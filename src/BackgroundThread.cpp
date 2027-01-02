@@ -981,39 +981,6 @@ void BackgroundThread::DetectState::hold_op(DetectStage const& stage, ::foundati
             });
 }
 
-// Each init reads the ops through a reference to const, and the end of a run
-// drops the chunks whose rows stand in the result.  A run has the rows of one
-// chunk, but the first row can lie inside a chunk, so the rows of a run lie in at
-// most two chunks.  The scalars of the tails of a run can lie in more.  A drop
-// keeps a chunk with free places after its last row, so the last chunk of each
-// queue ends at the clear.
-GatheredOps PendingOps::gather(::foundation::effects::Alloc alloc) noexcept {
-    PendingOps const& held = *this;
-    const uint64_t first = ops_.first();
-    const uint64_t first_tail = tails_.first();
-    TraceOpColumns columns = ::fixy::mint_heap_columns_in_runs<CHUNK_ROWS>(
-        alloc, ::fixy::ElementCount{ops_.size()},
-        [&ops = ops_, first](size_t end) noexcept { ops.drop_before(first + end); },
-        [&held, first](size_t index) noexcept -> TraceRing::Entry { return held.ops_.read<ENTRY>(first + index); },
-        [&held, first](size_t index) noexcept -> MetaIndex {
-            return held.ops_.read<RECORDS>(first + index).meta_start();
-        },
-        [&held, first](size_t index) noexcept -> ScopeHash { return held.ops_.read<SCOPE_HASH>(first + index); },
-        [&held, first](size_t index) noexcept -> CallsiteHash { return held.ops_.read<CALLSITE_HASH>(first + index); },
-        [&held, first](size_t index) noexcept -> OpDepth { return held.ops_.read<DEPTH>(first + index); },
-        [&held, first, first_tail](size_t index) noexcept -> OpTail {
-            const HeldTail tail = held.ops_.read<TAIL>(first + index);
-            if (!tail.has_tail()) return OpTail{};
-            return OpTail::at(count_tails_between(tail_ordinal_of(first_tail), tail.ordinal()));
-        });
-    ::fixy::HeapColumns<ScalarTail> tails = ::fixy::mint_heap_columns_in_runs<CHUNK_ROWS>(
-        alloc, ::fixy::ElementCount{tails_.size()},
-        [&ops = *this, first_tail](size_t end) noexcept { ops.drop_tails_before_(first_tail + end); },
-        [&held, first_tail](size_t index) noexcept -> ScalarTail { return held.read_tail_(first_tail + index); });
-    clear();
-    return GatheredOps{.ops = std::move(columns), .tails = std::move(tails)};
-}
-
 void BackgroundThread::DetectState::drop_unclaimable_ops(DetectStage const& stage, MetaLogConsumerView log) noexcept {
     const uint64_t first_held = ::fixy::strict_sub(detector.pos_, pending_ops.size());
     const uint64_t oldest_claimable = detector.oldest_claimable();

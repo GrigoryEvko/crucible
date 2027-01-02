@@ -854,8 +854,8 @@ static_assert(!std::is_constructible_v<FamilyKey<Keyed>, FamilyKey<DerivedKeyed>
 static_assert(!ChoicePayload<FamilyKey<Keyed>> && !std::is_constructible_v<Record<FamilyKey<Keyed>>, FamilyKey<Keyed>>);
 
 // The closed surface of the arena.
-inline constexpr TextView bump_arena_names{
-    "BumpArena make array build_array write_array retained_bytes max_blocks block_alignment brand_type position_of"};
+inline constexpr TextView bump_arena_names{"BumpArena make array build_array write_array try_take_block retained_bytes "
+                                           "max_blocks block_alignment brand_type position_of"};
 CRUCIBLE_CLOSED_SURFACE(bump_arena_names, BumpArena<Family>);
 
 // The doors make, array, build_array and write_array have one definition in

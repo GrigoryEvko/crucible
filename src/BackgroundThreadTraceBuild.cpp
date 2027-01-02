@@ -1,6 +1,7 @@
 // The bodies of the trace build of crucible/BackgroundThread.h: the scratch
-// buffers of the build, build_trace_ and build_trace_columns_.  The build
-// stage of the pipeline calls build_trace_ for each work item.
+// buffers of the build, the columns of the held ops (PendingOps::gather),
+// build_trace_ and build_trace_columns_.  The build stage of the pipeline calls
+// gather and build_trace_ for each work item.
 //
 // The trace build is a unit of its own, so its compile runs beside the
 // compile of the pipeline unit src/BackgroundThread.cpp.
@@ -117,6 +118,39 @@ TraceScratch::try_back(::fixy::ArenaBlockSize first_step) noexcept {
 }
 
 TraceScratch::TraceScratch(Backing&& backing) noexcept : arena{::fixy::mint_epoch_arena(std::move(backing))} {}
+
+// Each init reads the ops through a reference to const, and the end of a run
+// drops the chunks whose rows stand in the result.  A run has the rows of one
+// chunk, but the first row can lie inside a chunk, so the rows of a run lie in at
+// most two chunks.  The scalars of the tails of a run can lie in more.  A drop
+// keeps a chunk with free places after its last row, so the last chunk of each
+// queue ends at the clear.
+GatheredOps PendingOps::gather(::foundation::effects::Alloc alloc) noexcept {
+    PendingOps const& held = *this;
+    const uint64_t first = ops_.first();
+    const uint64_t first_tail = tails_.first();
+    TraceOpColumns columns = ::fixy::mint_heap_columns_in_runs<CHUNK_ROWS>(
+        alloc, ::fixy::ElementCount{ops_.size()},
+        [&ops = ops_, first](size_t end) noexcept { ops.drop_before(first + end); },
+        [&held, first](size_t index) noexcept -> TraceRing::Entry { return held.ops_.read<ENTRY>(first + index); },
+        [&held, first](size_t index) noexcept -> MetaIndex {
+            return held.ops_.read<RECORDS>(first + index).meta_start();
+        },
+        [&held, first](size_t index) noexcept -> ScopeHash { return held.ops_.read<SCOPE_HASH>(first + index); },
+        [&held, first](size_t index) noexcept -> CallsiteHash { return held.ops_.read<CALLSITE_HASH>(first + index); },
+        [&held, first](size_t index) noexcept -> OpDepth { return held.ops_.read<DEPTH>(first + index); },
+        [&held, first, first_tail](size_t index) noexcept -> OpTail {
+            const HeldTail tail = held.ops_.read<TAIL>(first + index);
+            if (!tail.has_tail()) return OpTail{};
+            return OpTail::at(count_tails_between(tail_ordinal_of(first_tail), tail.ordinal()));
+        });
+    ::fixy::HeapColumns<ScalarTail> tails = ::fixy::mint_heap_columns_in_runs<CHUNK_ROWS>(
+        alloc, ::fixy::ElementCount{tails_.size()},
+        [&ops = *this, first_tail](size_t end) noexcept { ops.drop_tails_before_(first_tail + end); },
+        [&held, first_tail](size_t index) noexcept -> ScalarTail { return held.read_tail_(first_tail + index); });
+    clear();
+    return GatheredOps{.ops = std::move(columns), .tails = std::move(tails)};
+}
 
 void BackgroundThread::TraceBuildState::start_map(::foundation::effects::Alloc a) noexcept {
     if (scratch_map_.size() == 0) [[unlikely]]
@@ -426,7 +460,8 @@ BuiltRegion::Seal<Fresh> BackgroundThread::fill_region_runs_(
     // holds, at most kScalarSlots, so a raw entry with more scalars than its
     // slots, or a total of the scan that wrapped, gives a run that does not
     // hold the total of its shape.  The fill then seals the runs at once and
-    // refuses the region, and so does a run of the scratch past its budget.
+    // refuses the region, and so does a refused run of the scratch, past its
+    // budget or with no page of the host.
     const auto refuse_fill = [&fill, &frame, a, &op_frame_run, &meta_frame_run, &scalar_frame_run, &source_frame_run,
                               &slot_frame_run, &tail_frame_run](BuildRefusal refusal) noexcept {
         fill.refusal = ::fixy::Option<BuildRefusal>::some(refusal);

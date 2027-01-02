@@ -101,11 +101,30 @@ void BumpArenaCore::enter_block_(PlaceRight<Alloc> right, std::uint32_t first_in
         state_.blocks[index] = take_storage_<Facts>(
             right, Facts::count::check(wanted).expect(
                        "a block of an arena is a layout: its bytes are above zero and fit the largest object"));
-        state_.bytes[index] = wanted;
-        state_.count = index + 1;
-        retained_bytes_ += wanted;
-        ::foundation::os::poison_bytes(state_.blocks[index], wanted);
+        count_block_(wanted);
     }
+    make_current_(index);
+}
+
+Result<Unit, ::foundation::alloc::AllocError> BumpArenaCore::try_take_block_(PlaceRight<Alloc> right) noexcept {
+    using Facts = still_owner::BumpArenaState::facts;
+    if (state_.count != 0) return Unit{};
+    CRUCIBLE_LET_ELSE(bytes, Facts::count::check(block_size_), err(::foundation::alloc::AllocError::layout_too_large));
+    CRUCIBLE_TRY(storage, try_take_storage_<Facts>(right, bytes));
+    state_.blocks[0] = storage;
+    count_block_(block_size_);
+    make_current_(0);
+    return Unit{};
+}
+
+void BumpArenaCore::count_block_(std::size_t bytes) noexcept {
+    state_.bytes[state_.count] = bytes;
+    ::foundation::os::poison_bytes(state_.blocks[state_.count], bytes);
+    ++state_.count;
+    retained_bytes_ += bytes;
+}
+
+void BumpArenaCore::make_current_(std::uint32_t index) noexcept {
     state_.current = index;
     cur_block_ = state_.blocks[index];
     offset_ = 0;

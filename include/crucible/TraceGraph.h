@@ -206,18 +206,19 @@ template <class T>
 
 }  // namespace detail
 
-// The graph of a build, or the refusal of a run of the graph past the budget
-// of its scratch.
+// The graph of a build, or the refusal of a run of the graph: past the budget of its
+// scratch, or by a host that refuses the commit of the run.
 using TraceGraphBuild = ::fixy::Result<TraceGraphRef, ::fixy::EpochFull>;
 
 // Makes the graph in its slot with the counts of the shape and the count of
 // the edges, and builds both adjacency arrays in the epoch with a counting
 // sort, linear in ops plus edges.  The source and the destination of each edge
-// are below num_ops.  An array past the budget of the scratch gives its
-// EpochFull, and the epoch holds a graph with no runs until it ends.  The
-// build stage keeps the Ref of the graph for the length of the epoch.  The
-// body is in src/TraceGraph.cpp, so a unit that includes this header compiles
-// no part of the build.
+// are below num_ops.  A refused array gives its EpochFull, and no caller gets the
+// graph, which stays in the epoch until it ends: with no runs, or with its four
+// runs when the host or the budget refuses a cursor of the sort.  The build stage
+// keeps the Ref of the graph for the length of the epoch.  The body is in
+// src/TraceGraph.cpp, so a unit that includes this header compiles no part of the
+// build.
 [[nodiscard]] TraceGraphBuild build_trace_graph(::foundation::effects::Alloc a,
                                                 TraceScratch::Epoch& epoch CRUCIBLE_LIFETIMEBOUND, TraceGraphSlot slot,
                                                 TraceGraphShape shape, ::fixy::View<const Edge> edges);

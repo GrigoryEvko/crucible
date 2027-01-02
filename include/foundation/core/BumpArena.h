@@ -24,6 +24,9 @@
 //                                      fill, that writer copies through an
 //                                      ArenaWriteLease<T>, each one time, as
 //                                      an ArenaRun<T, Brand>
+//   arena.try_take_block(alloc)        takes the first block before the first
+//                                      object, or gives the AllocError of its
+//                                      storage
 //   retained_bytes()                   the bytes of each block of the arena
 //   arena.position_of(object)          the ArenaPosition of an object that the
 //                                      arena made, or no value for an object
@@ -853,6 +856,18 @@ private:
     // current block.
     void enter_block_(PlaceRight<Alloc> right, std::uint32_t first_index, std::size_t needed) noexcept;
 
+    // Takes the first block of block_size bytes for an arena with no block, or gives the
+    // reason of the heap and leaves the arena as it was.  It has no mark cold: an owner calls
+    // it on its usual path and fills the arena then, and GCC counts the code around a cold
+    // call as cold too.
+    [[nodiscard]] Result<Unit, ::foundation::alloc::AllocError> try_take_block_(PlaceRight<Alloc> right) noexcept;
+
+    // Counts the new block of bytes bytes whose storage stands at the end of the list.
+    void count_block_(std::size_t bytes) noexcept;
+
+    // Makes the block at index the current block, from its first byte.
+    void make_current_(std::uint32_t index) noexcept;
+
     // The hot fields, read on each bump, share one cache line.
     std::byte* cur_block_ = nullptr;
     std::size_t offset_ = 0;
@@ -1066,6 +1081,22 @@ public:
 
     // The bytes of each block that the arena holds.
     [[nodiscard]] std::size_t retained_bytes() const noexcept { return core_.retained_bytes_; }
+
+    // Takes the first block of the arena now, or gives the AllocError of its storage (the
+    // fallible doors of foundation/alloc/Layout.h).  So a caller that goes on when the host
+    // has no memory asks here.  The objects then ask the heap for nothing as long as they fit
+    // in the block, each with the bytes in front of it that its alignment skips.  So the
+    // caller gives block_size those bytes too: at most the alignment of the element for each
+    // run, and most_bytes_of_make for each make.  The object that does not fit takes a second
+    // block, and a host that refuses that one ends the process.
+    //
+    // A refusal leaves the arena with no block, and a later call asks again.  An arena that
+    // holds a block takes none.  Complexity: at most one allocation.
+    template <class Marker>
+        requires AllocationCapability<Marker>
+    [[nodiscard]] Result<Unit, ::foundation::alloc::AllocError> try_take_block(Marker allocation) & noexcept {
+        return core_.try_take_block_(allocation);
+    }
 
     // The position of object in this arena, or no value when object lies in
     // no block of this arena.  A Ref of the brand comes only from an arena of

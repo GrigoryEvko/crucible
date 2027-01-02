@@ -41,7 +41,10 @@
 //                                      foundation/core/BumpArena.h, with the
 //                                      brand EpochOf<Tag>.  Each gives an
 //                                      EpochSpend: the run, or EpochFull for
-//                                      a run past the budget
+//                                      a run past the budget, and for a run
+//                                      whose commit the host refuses
+//   epoch.commit_refusal()             the error of the host at the last
+//                                      refused run, or none for the budget
 //   retained_bytes()                   the bytes that can hold a frame after
 //                                      the last epoch
 //   committed_bytes(), reserved_bytes()
@@ -74,10 +77,16 @@
 //   budget of a tag bounds each epoch of its arenas, so an owner states the
 //   bound of its work in the type of its tag.
 //
-//   A host that refuses the reservation or a commit ends the process.  An owner
-//   that goes on after a refusal takes the memory first (try_back_epoch_arena), and
-//   it mints the arena of the EpochBacking.  So each arena has its memory, and no
-//   arena stands for a refusal.  The commit of a later step still ends the process.
+//   A host that refuses the commit of a later step first gets a request of the bytes of
+//   the run alone.  When it refuses that one too, the run gives EpochFull, and
+//   epoch.commit_refusal() gives the error of the host.  The arena keeps its bytes, and a
+//   later run asks again.
+//
+//   A host that refuses the reservation or the commit of the first step ends the process.
+//   An owner that goes on after a refusal takes the memory first (try_back_epoch_arena),
+//   and it mints the arena of the EpochBacking.  So each arena has its memory, and no
+//   arena stands for a refusal.  The slots of a plan give no refusal: a host that refuses
+//   their commit ends the process, so the first step of such an arena holds its plans.
 //
 // Rows
 //   An arena whose large epochs are rare would keep the frames of the largest one up to the
@@ -347,15 +356,16 @@ struct epoch_tag_of<EpochOf<Tag>> {
 template <class Brand>
 concept EpochBrand = requires { typename detail::epoch_tag_of<Brand>::type; };
 
-// The refusal of a run of an epoch past the budget of its tag (Memory above):
-// the bytes of the run, and the bytes that the epoch gave out before it.  The
-// refused run takes no byte, so the epoch is as it was before the spend.
+// The refusal of a run of an epoch (Memory above): the bytes of the run, and the
+// bytes that the epoch gave out before it.  The run passes the budget of its tag, or
+// the host refused its commit (Epoch::commit_refusal).  The refused run takes no
+// byte, so the epoch is as it was before the spend.
 struct EpochFull final {
     core::ByteCount spend = core::ByteCount{0};
     core::ByteCount spent = core::ByteCount{0};
 };
 
-// The run of an epoch of the brand, or the refusal of a spend past the budget.
+// The run of an epoch of the brand, or the refusal of its spend.
 template <class T, EpochBrand Brand>
 using EpochSpend = core::Result<core::ArenaRun<T, Brand>, EpochFull>;
 
@@ -481,6 +491,9 @@ template <EpochBudgetTag Tag, EpochPlanList Plan>
 // move left empty.
 [[noreturn, gnu::cold]] void refuse_empty_epoch_slot_() noexcept;
 
+// The end of the process for a host that refuses the commit of the slots of a plan.
+[[noreturn, gnu::cold]] void refuse_planned_commit_(std::size_t bytes, core::Option<os::Errno> refusal) noexcept;
+
 // The pages of an epoch arena: the reservation of its budget, and the committed first
 // step.
 struct EpochPages final {
@@ -590,6 +603,7 @@ private:
     template <class T>
     [[nodiscard, gnu::always_inline]] T* run_storage_(std::size_t count) noexcept {
         if (count > core::max_view_count(sizeof(T))) [[unlikely]] {
+            commit_refusal_ = core::none;
             return nullptr;
         }
         std::size_t const bytes =
@@ -606,10 +620,12 @@ private:
     }
 
     // The bytes of the slots of a plan at the start of an epoch.  The plan
-    // passes no budget (planned_bytes_of_), so the bump gives the bytes.
+    // passes no budget (planned_bytes_of_), so only the host can refuse them.
     [[nodiscard]] std::uint8_t* bump_planned_(std::size_t bytes, std::size_t alignment) noexcept {
         std::uint8_t* const block = bump_(bytes, alignment);
-        CRUCIBLE_FATAL_INVARIANT(block != nullptr);
+        if (block == nullptr) [[unlikely]] {
+            refuse_planned_commit_(bytes, commit_refusal_);
+        }
         return block;
     }
 
@@ -632,8 +648,9 @@ private:
     }
 
     // The bytes from aligned to aligned + bytes: the cold path commits the
-    // prefix of the reservation that holds them, or gives null for a spend
-    // past the budget and changes no field.
+    // prefix of the reservation that holds them.  It gives null for a spend
+    // past the budget, and for a commit that the host refuses.  It then changes
+    // only commit_refusal_.
     [[nodiscard, gnu::cold, gnu::noinline]] std::uint8_t* bump_slow_(std::size_t aligned, std::size_t bytes) noexcept;
 
     // Each byte that the epoch gave out dies.  The touched pages past the
@@ -665,6 +682,9 @@ private:
     // The most bytes that an epoch of the open row touched, and the count of its epochs.
     std::size_t row_most_ = 0;
     std::uint64_t row_epochs_ = 0;
+    // The error of the host at the last refused run of the open epoch, or none
+    // (Epoch::commit_refusal).
+    core::Option<os::Errno> commit_refusal_{};
     os::Reservation reservation_;
     os::CommittedRange committed_range_;
 };
@@ -769,6 +789,10 @@ public:
     Epoch(Epoch&&) = delete("an epoch lives in the frame of with_epoch, and the body takes it by reference");
     Epoch& operator=(Epoch&&) = delete("an epoch names one epoch of one arena");
     ~Epoch() = default;
+
+    // The error of the host that refused the commit of the last refused run, or none
+    // when that run passed the budget of the tag, and in an epoch with no refused run.
+    [[nodiscard]] core::Option<os::Errno> commit_refusal() const noexcept { return core_->commit_refusal_; }
 
     // count copies of fill in new bytes of the epoch, at the alignment of T,
     // as a run of the epoch brand, or EpochFull for a run past the budget of

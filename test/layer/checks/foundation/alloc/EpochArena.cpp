@@ -429,12 +429,13 @@ static_assert(EpochArena<SmallOwner::Member>::place_facts().places.raw() == 4097
 // check of a frame body reads no member of it.  That holds because each door
 // that stores an object, array, build_array and write_array, runs ArenaKeeps
 // (the pins FillsHeld and BuildsHeld above, and the requires clause of
-// write_array) and no door writes a member of the epoch.  The closed surface
-// pins that list of doors.  The control: a class with the same doors is a
-// closed surface of its list, and with one more door it is not.  The epoch
+// write_array) and no door writes a member of the epoch.  commit_refusal gives
+// a value and stores nothing.  The closed surface pins that list of doors.  The
+// control: a class with the same doors is a closed surface of its list, and with
+// one more door it is not.  The epoch
 // takes no door of ArenaBuilds, which only a BumpArena takes.  The one door
 // of a slot is its make, which runs ArenaKeeps (the pin SlotMakesHeld above).
-inline constexpr core::TextView epoch_names{"Epoch array build_array write_array brand_type"};
+inline constexpr core::TextView epoch_names{"Epoch array build_array write_array commit_refusal brand_type"};
 CRUCIBLE_CLOSED_SURFACE(epoch_names, MemberEpoch);
 inline constexpr core::TextView epoch_slot_names{"EpochSlot make brand_type"};
 CRUCIBLE_CLOSED_SURFACE(epoch_slot_names, IntSlot);

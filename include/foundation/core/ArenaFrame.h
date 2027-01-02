@@ -645,7 +645,8 @@ class FramePartition;
 enum class PartitionRefusal : std::uint8_t {
     // The words of the plan pass the largest View.
     RowsPastTheView,
-    // The scratch is an epoch whose budget refuses the run of the words.
+    // The scratch is an epoch that refuses the run of the words: it passes the budget, or the
+    // host gives no page for it (Epoch::commit_refusal of foundation/alloc/EpochArena.h).
     ScratchFull,
 };
 
@@ -855,8 +856,8 @@ template <class Spend>
 
 // The plan of the counts that count_of gives for each index of scope, with
 // the starts and the totals of each shape of Shapes, or the refusal: the plan
-// does not fit in a View (RowsPastTheView), or the scratch is an epoch whose
-// budget refuses the run of the plan (ScratchFull).  The mint calls count_of
+// does not fit in a View (RowsPastTheView), or the scratch is an epoch that
+// refuses the run of the plan (ScratchFull).  The mint calls count_of
 // one time for each index, in the order of the indexes, so a pass that the
 // caller makes over the scope can be the body of count_of.  The explicit
 // arguments are the shapes, so no caller names the brand of the scope.  A

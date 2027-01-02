@@ -43,17 +43,12 @@ namespace {
     return reservation.commit(prefix);
 }
 
-// The same commit, or the end of the process.
-[[nodiscard]] os::CommittedRange commit_prefix_(os::Reservation& reservation, std::size_t bytes) noexcept {
-    return try_commit_prefix_(reservation, bytes)
-        .match([](os::CommittedRange committed) noexcept { return committed; },
-               [bytes](os::Errno error) noexcept -> os::CommittedRange {
-                   core::fatal(
-                       "the host refused the commit of {} bytes of an epoch arena, with {}.  Raise the limit of "
-                       "committed memory of the host (vm.overcommit_memory or the commit limit), or lower the "
-                       "budget of the tag of the arena.",
-                       bytes, core::enum_name_text(error));
-               });
+// The same commit of wanted bytes, or of least bytes when the host refuses the first one.
+[[nodiscard]] core::Result<os::CommittedRange, os::Errno>
+try_commit_step_(os::Reservation& reservation, std::size_t wanted, std::size_t least) noexcept {
+    core::Result<os::CommittedRange, os::Errno> committed = try_commit_prefix_(reservation, wanted);
+    if (committed.is_ok() || least == wanted) return committed;
+    return try_commit_prefix_(reservation, least);
 }
 
 }  // namespace
@@ -61,6 +56,15 @@ namespace {
 void refuse_empty_epoch_slot_() noexcept {
     core::fatal("a make of an empty slot of an epoch: a make or a move took the slot before.  Give each slot of a "
                 "plan to one make, through std::move, and build no slot after a move of it.");
+}
+
+void refuse_planned_commit_(std::size_t bytes, core::Option<os::Errno> refusal) noexcept {
+    core::fatal(
+        "the host refused the commit of the {} bytes of the slots of a plan of an epoch arena, with {}.  Give "
+        "the arena a first step that holds its plans, or raise the limit of committed memory of the host "
+        "(vm.overcommit_memory or the commit limit).",
+        bytes,
+        core::enum_name_text(std::move(refusal).expect("a plan passes no budget, so only the host refuses its bytes")));
 }
 
 EpochCore::EpochCore(os::Reservation&& reservation, os::CommittedRange committed) noexcept
@@ -99,14 +103,21 @@ EpochPages EpochCore::map_(std::size_t budget, std::size_t first_step) noexcept 
 std::uint8_t* EpochCore::bump_slow_(std::size_t aligned, std::size_t bytes) noexcept {
     std::size_t const end = core::saturating_add(aligned, bytes);
     if (end > reserved_) {
+        commit_refusal_ = core::none;
         return nullptr;
     }
     // The next step doubles the committed bytes, and holds the spend.  A
     // spend of more than the step commits up to its end.  Neither passes the
     // reservation.
-    std::size_t const wanted = core::max(round_up_(end, page_), core::saturating_add(committed_, committed_));
-    std::size_t const next = core::min(wanted, reserved_);
-    committed_range_ = commit_prefix_(reservation_, next);
+    std::size_t const least = core::min(round_up_(end, page_), reserved_);
+    std::size_t const wanted = core::min(core::max(least, core::saturating_add(committed_, committed_)), reserved_);
+    core::Result<os::CommittedRange, os::Errno> step = try_commit_step_(reservation_, wanted, least);
+    if (step.is_err()) [[unlikely]] {
+        commit_refusal_ = step.err();
+        return nullptr;
+    }
+    committed_range_ = std::move(step).expect("the test above found the committed range");
+    std::size_t const next = committed_range_.size().raw();
     os::poison_bytes(base_ + committed_, next - committed_);
     committed_ = next;
 
@@ -145,6 +156,7 @@ void EpochCore::end_epoch_() noexcept {
             ++refused_decommits_;
         }
     }
+    commit_refusal_ = core::none;
     offset_ = 0;
 }
 

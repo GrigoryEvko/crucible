@@ -2,9 +2,11 @@
 
 #include <foundation/core/ChunkQueue.h>
 
+#include <foundation/alloc/Layout.h>
 #include <foundation/core/Ref.h>
 #include <foundation/effects/Effect.h>
 
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <type_traits>
@@ -14,6 +16,7 @@ namespace foundation::core {
 namespace detail::chunk_queue_checks {
 
 using Queue = ChunkQueue<8, std::uint64_t, std::uint32_t>;
+using ::foundation::alloc::AllocError;
 
 // A queue holds the directory, which is a pointer and a mask, and two positions.
 static_assert(sizeof(Queue) == 4 * sizeof(std::uint64_t));
@@ -92,6 +95,36 @@ static_assert(!WritesRows<Queue const> && !DropsRows<Queue const> && !ClearsRows
 static_assert(TakesFront<Queue&, ::foundation::effects::Alloc> && !TakesFront<Queue&, ::foundation::effects::IO>);
 static_assert(!TakesFront<Queue const&, ::foundation::effects::Alloc>);
 static_assert(!TakesFront<Queue&&, ::foundation::effects::Alloc>);
+
+// The try forms take the queue and the capability of the plain ones.  Only a named queue that is
+// not const gives the blocks of a cut, because they cut it later.  The blocks move and do not
+// copy, a cut consumes them, and no queue takes them, so no cut meets the blocks of another
+// queue.
+template <class Target, class Capability>
+concept TriesRow = requires(Target& queue, Capability capability) {
+    { queue.try_append(capability, std::uint64_t{1}, std::uint32_t{2}) } -> std::same_as<Result<Unit, AllocError>>;
+    { queue.try_append_chunk(capability) } -> std::same_as<Result<Unit, AllocError>>;
+};
+template <class Target, class Capability>
+concept TriesFrontBlocks = requires(Target queue, Capability capability) {
+    {
+        static_cast<Target&&>(queue).try_take_front_blocks(capability, 0u)
+    } -> std::same_as<Result<Queue::FrontBlocks, AllocError>>;
+};
+template <class Blocks>
+concept Cuts = requires(Blocks blocks) {
+    { static_cast<Blocks&&>(blocks).cut() } -> std::same_as<Queue>;
+};
+static_assert(TriesRow<Queue, ::foundation::effects::Alloc> && !TriesRow<Queue, ::foundation::effects::IO>);
+static_assert(!TriesRow<Queue const, ::foundation::effects::Alloc>);
+static_assert(TriesFrontBlocks<Queue&, ::foundation::effects::Alloc>);
+static_assert(!TriesFrontBlocks<Queue&, ::foundation::effects::IO>);
+static_assert(!TriesFrontBlocks<Queue const&, ::foundation::effects::Alloc>);
+static_assert(!TriesFrontBlocks<Queue&&, ::foundation::effects::Alloc>);
+static_assert(Cuts<Queue::FrontBlocks> && !Cuts<Queue::FrontBlocks&> && !Cuts<Queue::FrontBlocks const&>);
+static_assert(std::is_nothrow_move_constructible_v<Queue::FrontBlocks>);
+static_assert(!std::is_copy_constructible_v<Queue::FrontBlocks>);
+static_assert(!std::is_default_constructible_v<Queue::FrontBlocks>);
 
 // A read gives a value, and it names a column of the queue.
 static_assert(NamesChunkColumn<0, int, int> && NamesChunkColumn<1, int, int> && !NamesChunkColumn<2, int, int>);

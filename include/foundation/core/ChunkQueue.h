@@ -39,6 +39,18 @@
 //   take_front(alloc, position)
 //                       gives the rows before position as a queue of their own
 //                       (the front of a queue, below)
+//   try_append(alloc, row...), try_append_chunk(alloc)
+//                       the try forms of the two appends: Unit, or the
+//                       AllocError of a refused block, and then the queue
+//                       holds the same rows as before
+//   try_take_front_blocks(alloc, position), std::move(blocks).cut()
+//                       the try form of take_front in two steps.  The first
+//                       one takes the blocks of the cut and changes no row, so
+//                       it can give an AllocError.  The second one cuts and
+//                       takes no block.  The blocks name their queue, so no
+//                       caller cuts another one with them.  An owner that cuts
+//                       some queues together takes the blocks of each one
+//                       first, and then it cuts each of them or none
 //   clear()             drops each row, and the next row has the position 0
 //   most_heap_bytes(rows)
 //                       the most bytes of the heap of a queue of at most rows
@@ -250,12 +262,17 @@ class [[nodiscard]] ChunkQueue final {
         chunks_.with_masked(chunk, [](HeldChunk& held) noexcept { held = HeldChunk{none}; });
     }
 
-    // Moves the chunks into a directory of two times the slots.  Complexity:
-    // one allocation and O(the chunks).
-    CRUCIBLE_COLD void grow_directory_(Alloc allocation) noexcept {
-        std::size_t const slots = chunks_.size() == 0 ? kFirstSlots : 2 * chunks_.size();
-        MaskedArray<HeldChunk> wider = mint_masked_array<HeldChunk>(
-            allocation, MaskedCount::check(slots).expect("a ChunkQueue holds at most 2^31 chunks"));
+    // The slots of the directory after the next growth: two times the slots of now.
+    [[nodiscard]] MaskedCount count_wider_slots_() const noexcept {
+        return MaskedCount::check(chunks_.size() == 0 ? kFirstSlots : 2 * chunks_.size())
+            .expect("a ChunkQueue holds at most 2^31 chunks");
+    }
+
+    // True when the directory has no slot for one more chunk.
+    [[nodiscard]] bool is_directory_full_() const noexcept { return end_ / N - first_ / N == chunks_.size(); }
+
+    // Moves the chunks into a wider directory.  Complexity: O(the chunks).
+    CRUCIBLE_COLD void move_directory_(MaskedArray<HeldChunk>&& wider) noexcept {
         MaskedArray<HeldChunk> old = chunks_.take();
         for (std::uint64_t chunk = first_ / N; chunk != end_ / N; ++chunk) {
             wider.set_masked(chunk, old.exchange_masked(chunk, HeldChunk{none}));
@@ -271,15 +288,44 @@ class [[nodiscard]] ChunkQueue final {
         return mint_box<Chunk>(allocation);
     }
 
+    // The same chunk, or the AllocError of its storage.
+    [[nodiscard]] CRUCIBLE_FLATTEN static BoxTake<Chunk> try_mint_chunk_(Alloc allocation) noexcept {
+        return try_mint_box_built<Chunk>(allocation, []() noexcept { return Chunk{}; });
+    }
+
+    // Puts a new chunk after the last one.  The directory has a slot for it.
+    void put_chunk_(Box<Chunk>&& fresh) noexcept {
+        chunks_.with_masked(end_ / N, [&fresh](HeldChunk& held) noexcept { held = HeldChunk::some(std::move(fresh)); });
+    }
+
     // Puts a chunk of default rows after the last one.  The end of the queue is
     // at the edge of a chunk.  Complexity: one allocation and O(N), and the
     // growth of a full directory.
-    CRUCIBLE_COLD void open_chunk_(Alloc allocation) noexcept {
-        std::uint64_t const chunk = end_ / N;
-        if (chunk - first_ / N == chunks_.size()) grow_directory_(allocation);
-        chunks_.with_masked(chunk, [fresh = mint_chunk_(allocation)](HeldChunk& held) mutable noexcept {
-            held = HeldChunk::some(std::move(fresh));
-        });
+    [[gnu::noinline]] void add_chunk_(Alloc allocation) noexcept {
+        if (is_directory_full_()) move_directory_(mint_masked_array<HeldChunk>(allocation, count_wider_slots_()));
+        put_chunk_(mint_chunk_(allocation));
+    }
+
+    // The same, or the AllocError of the first refused block.  The queue then holds the
+    // rows of before, and at most a wider directory.
+    [[nodiscard, gnu::noinline]] Result<Unit, ::foundation::alloc::AllocError>
+    try_add_chunk_(Alloc allocation) noexcept {
+        if (is_directory_full_()) {
+            CRUCIBLE_TRY(wider, try_mint_masked_array<HeldChunk>(allocation, count_wider_slots_()));
+            move_directory_(std::move(wider));
+        }
+        CRUCIBLE_TRY(fresh, try_mint_chunk_(allocation));
+        put_chunk_(std::move(fresh));
+        return Unit{};
+    }
+
+    // The two for the append of one row, whose usual path opens no chunk.  Only these two have the
+    // mark cold.  GCC counts the code around a cold call as cold too, so a door that always
+    // adds a chunk calls the two above, and its caller stays in the hot code.
+    CRUCIBLE_COLD void open_chunk_(Alloc allocation) noexcept { add_chunk_(allocation); }
+    [[nodiscard]] CRUCIBLE_COLD Result<Unit, ::foundation::alloc::AllocError>
+    try_open_chunk_(Alloc allocation) noexcept {
+        return try_add_chunk_(allocation);
     }
 
     // Writes a row at the end.  The body and each frame below it capture the
@@ -304,11 +350,11 @@ class [[nodiscard]] ChunkQueue final {
         }
     }
 
-    // A new chunk with the rows from position to end of a chunk that holds the
-    // two.  Complexity: one allocation and O(N).
-    [[nodiscard]] static Box<Chunk> copy_rest_(Alloc allocation, Chunk const& from, std::uint64_t position,
+    // The new chunk with the rows from position to end of a chunk that holds the
+    // two.  Complexity: O(N).
+    [[nodiscard]] static Box<Chunk> copy_rest_(Box<Chunk>&& fresh, Chunk const& from, std::uint64_t position,
                                                std::uint64_t end) noexcept {
-        return ::foundation::core::with_mut(mint_chunk_(allocation), [&from, position, end](Chunk& rest) noexcept {
+        return ::foundation::core::with_mut(std::move(fresh), [&from, position, end](Chunk& rest) noexcept {
             copy_rows_(std::index_sequence_for<Ts...>{}, from, rest, position, end);
         });
     }
@@ -319,11 +365,53 @@ class [[nodiscard]] ChunkQueue final {
         chunks_.replace(std::move(chunks));
     }
 
+    // The slots of the directory of the front before position, which is after first().
+    [[nodiscard]] MaskedCount count_front_slots_(std::uint64_t position) const noexcept {
+        std::uint64_t const chunks = position / N - first_ / N + (position % N != 0 ? 1 : 0);
+        return MaskedCount::check(bit_ceil(max(std::uint64_t{kFirstSlots}, chunks)).expect("a count of chunks"))
+            .expect("a ChunkQueue holds at most 2^31 chunks");
+    }
+
 public:
     // The element of column I.
     template <std::size_t I>
         requires NamesChunkColumn<I, Ts...>
     using element_type = Ts...[I];
+
+    // The blocks that a cut of one queue at a position needs (the front of a queue): the
+    // directory of the front, and the chunk for the rest of a divided one.  Only the queue
+    // makes one, and cut() consumes it.  The blocks hold a borrow of their queue, which does
+    // not move, so a cut names no queue and no caller mixes two of them up.  They move between
+    // the two calls, and their end gives the blocks of a cut that did not come back to the
+    // heap.
+    class [[nodiscard]] FrontBlocks final {
+    public:
+        // The position of the cut.
+        [[nodiscard]] std::uint64_t position() const noexcept { return position_; }
+
+        // Cuts the queue of the blocks, and gives its rows before the position as a queue of
+        // their own.  The queue dropped no row past the position after it gave the blocks.
+        // The cut takes no block, so it gives no refusal.  Complexity: O(the chunks of the
+        // front), and O(N) for a position inside a chunk.
+        [[nodiscard]] ChunkQueue cut() && noexcept {
+            return queue_.take_rows_before_(static_cast<FrontBlocks&&>(*this));
+        }
+
+    private:
+        friend class ChunkQueue;
+
+        explicit FrontBlocks(ChunkQueue& queue CRUCIBLE_LIFETIMEBOUND, std::uint64_t position) noexcept
+            : queue_{queue}, position_{position} {}
+        explicit FrontBlocks(ChunkQueue&&, std::uint64_t) = delete("the blocks of a cut borrow their queue, and a "
+                                                                   "temporary queue ends with the statement");
+
+        ChunkQueue& queue_;
+        std::uint64_t position_ = 0;
+        // None for a cut before the first row, which takes no block.
+        Option<MaskedArray<HeldChunk, HandedOn>> directory_{};
+        // None for a cut at the edge of a chunk.
+        HeldChunk rest_{};
+    };
 
     // The empty queue.  It holds no storage.
     [[nodiscard]] constexpr ChunkQueue() noexcept = default;
@@ -383,12 +471,36 @@ public:
         ++end_;
     }
 
+    // The try form of append, for an owner that goes on when the host has no memory (the
+    // fallible doors of foundation/alloc/Layout.h).  Only the cold path of a new chunk
+    // gives an AllocError, and the queue then holds the same rows as before.  The body is in
+    // line, so the test of the caller folds away on each other path.  Complexity: as append.
+    [[nodiscard]] CRUCIBLE_INLINE Result<Unit, ::foundation::alloc::AllocError> try_append(Alloc allocation,
+                                                                                           Ts... row) & noexcept {
+        if ((end_ & (N - 1)) == 0) [[unlikely]] {
+            CRUCIBLE_TRY(opened, try_open_chunk_(allocation));
+            static_cast<void>(opened);
+        }
+        write_row_(std::index_sequence_for<Ts...>{}, row...);
+        ++end_;
+        return Unit{};
+    }
+
     // Puts N rows of default values after the newest one.  Complexity: one
     // allocation and O(N).
     void append_chunk(Alloc allocation) & noexcept {
         CRUCIBLE_PRE((end_ & (N - 1)) == 0);
-        open_chunk_(allocation);
+        add_chunk_(allocation);
         end_ += N;
+    }
+
+    // The try form of append_chunk.  After an AllocError the queue holds the same rows as
+    // before.
+    [[nodiscard]] Result<Unit, ::foundation::alloc::AllocError> try_append_chunk(Alloc allocation) & noexcept {
+        CRUCIBLE_PRE((end_ & (N - 1)) == 0);
+        CRUCIBLE_TRY(added, try_add_chunk_(allocation));
+        end_ += N;
+        return added;
     }
 
     // The copy of column I of the row at a position that the queue holds.
@@ -494,28 +606,34 @@ public:
     // front and at most one chunk, whatever the count of the rows is.
     [[nodiscard]] ChunkQueue take_front(Alloc allocation, std::uint64_t position) & noexcept {
         CRUCIBLE_PRE(position - first_ <= size());
-        if (position == first_) return ChunkQueue{};
-        std::uint64_t const first = first_;
-        std::uint64_t const shared = position / N;
-        bool const is_divided = position % N != 0;
-        std::uint64_t const slots = max(std::uint64_t{kFirstSlots}, shared - first / N + (is_divided ? 1 : 0));
-        MaskedArray<HeldChunk> front =
-            mint_masked_array<HeldChunk>(allocation, MaskedCount::check(bit_ceil(slots).expect("a count of chunks"))
-                                                         .expect("a ChunkQueue holds at most 2^31 chunks"));
-        MaskedArray<HeldChunk> kept = chunks_.take();
-        for (std::uint64_t chunk = first / N; chunk != shared; ++chunk) {
-            front.set_masked(chunk, kept.exchange_masked(chunk, HeldChunk{none}));
-        }
-        if (is_divided) {
-            Box<Chunk> divided = kept.exchange_masked(shared, HeldChunk{none}).expect("a held row has a chunk");
-            std::uint64_t const edge = min(end_, (shared + 1) * N);
-            kept.set_masked(shared, HeldChunk::some(copy_rest_(allocation, *std::as_const(divided), position, edge)));
-            front.set_masked(shared, HeldChunk::some(std::move(divided)));
-        }
-        chunks_.replace(std::move(kept));
-        first_ = position;
-        return ChunkQueue{std::move(front), first, position};
+        FrontBlocks blocks{*this, position};
+        if (position != first_)
+            blocks.directory_.fill(mint_masked_array<HeldChunk>(allocation, count_front_slots_(position)));
+        if (position != first_ && position % N != 0) blocks.rest_.fill(mint_chunk_(allocation));
+        return std::move(blocks).cut();
     }
+
+    // The blocks of a cut at position, which is a held one or end(), or the AllocError of
+    // the first refused one.  No row changes, so an owner of some queues takes the blocks
+    // of each cut before the first cut.  The blocks borrow the queue, which must live as long
+    // as they do.  Complexity: at most two allocations, and O(N) for a position inside a
+    // chunk.
+    [[nodiscard]] Result<FrontBlocks, ::foundation::alloc::AllocError>
+    try_take_front_blocks(this ChunkQueue& self CRUCIBLE_LIFETIMEBOUND, Alloc allocation,
+                          std::uint64_t position) noexcept {
+        CRUCIBLE_PRE(position - self.first_ <= self.size());
+        FrontBlocks blocks{self, position};
+        if (position == self.first_) return blocks;
+        CRUCIBLE_TRY(directory, try_mint_masked_array<HeldChunk>(allocation, self.count_front_slots_(position)));
+        blocks.directory_.fill(std::move(directory));
+        if (position % N != 0) {
+            CRUCIBLE_TRY(rest, try_mint_chunk_(allocation));
+            blocks.rest_.fill(std::move(rest));
+        }
+        return blocks;
+    }
+    void try_take_front_blocks(this ChunkQueue&& self, Alloc, std::uint64_t) =
+        delete("the blocks of a cut borrow their queue, and a temporary queue ends with the statement");
 
     // Drops each row, and starts the positions at 0 again.  The directory keeps
     // its slots.  Complexity: one free for each chunk.
@@ -524,6 +642,33 @@ public:
         if ((end_ & (N - 1)) != 0) end_chunk_(end_ / N);
         first_ = 0;
         end_ = 0;
+    }
+
+private:
+    // The body of FrontBlocks::cut, for blocks that this queue gave.
+    [[nodiscard]] ChunkQueue take_rows_before_(FrontBlocks&& blocks) noexcept {
+        std::uint64_t const position = blocks.position_;
+        CRUCIBLE_PRE(position - first_ <= size());
+        if (position == first_) return ChunkQueue{};
+        std::uint64_t const first = first_;
+        std::uint64_t const shared = position / N;
+        MaskedArray<HeldChunk> front = blocks.directory_.take().expect("the blocks of a cut hold its directory");
+        CRUCIBLE_PRE(front.size() >= count_front_slots_(position).raw());
+        MaskedArray<HeldChunk> kept = chunks_.take();
+        for (std::uint64_t chunk = first / N; chunk != shared; ++chunk) {
+            front.set_masked(chunk, kept.exchange_masked(chunk, HeldChunk{none}));
+        }
+        if (position % N != 0) {
+            Box<Chunk> divided = kept.exchange_masked(shared, HeldChunk{none}).expect("a held row has a chunk");
+            Box<Chunk> rest = blocks.rest_.take().expect("the blocks of a cut inside a chunk hold one chunk");
+            std::uint64_t const edge = min(end_, (shared + 1) * N);
+            kept.set_masked(shared,
+                            HeldChunk::some(copy_rest_(std::move(rest), *std::as_const(divided), position, edge)));
+            front.set_masked(shared, HeldChunk::some(std::move(divided)));
+        }
+        chunks_.replace(std::move(kept));
+        first_ = position;
+        return ChunkQueue{std::move(front), first, position};
     }
 };
 

@@ -3790,10 +3790,12 @@ public:
         // TraceGraph.h).  Only a raw entry gives it.  The region stays eager.
         EntryPastTheLadder,
         // A run of the build epoch passes the budget of the build scratch
-        // (TraceScratch::Arena::epoch_budget of TraceGraph.h).  The budget
-        // holds each work of the record path, so only a trace of load_trace
-        // with more than IterationDetector::MAX_PERIOD ops gives it.  The
-        // region stays eager.
+        // (TraceScratch::Arena::epoch_budget of TraceGraph.h), or the host
+        // refuses the commit of its pages.  The budget holds each work of the
+        // record path, so only a trace of load_trace with more than
+        // IterationDetector::MAX_PERIOD ops passes it, and the region of such a
+        // trace stays eager.  A refusal of the host tells nothing about the ops,
+        // so a later equal iteration can give the region.
         ScratchFull,
     };
 

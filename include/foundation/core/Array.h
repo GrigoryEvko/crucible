@@ -185,6 +185,8 @@
 //                       elements from their default constructor, so an
 //                       element that does not copy passes.  The count is a
 //                       MaskedCount, a power of two from 1 to 2^31
+//   try_mint_masked_array<T, Align>(alloc, count)
+//                       the same array, or the AllocError of its storage
 //   size(), view()      as a HeapArray gives them: const elements
 //   at_masked(key)      the const element at key & (count - 1), with no check
 //   with_masked(key, body)
@@ -2178,7 +2180,8 @@ class [[nodiscard]][[= owns_its_storage{}]] FreshHeapElements final {
     // and the door of the columns call it.  The member takes the token as an
     // rvalue, because the call consumes it: the storage then belongs to the
     // array, and the rule view-escape reads the token as moved, and not as an
-    // owner that the pointer names.  Complexity: O(1).
+    // owner that the pointer names.  The MaskedArray of the same shape takes the
+    // storage of its try mint so.  Complexity: O(1).
     [[nodiscard]] CRUCIBLE_INLINE constexpr T* take_storage() && noexcept {
         T* const taken = first_;
         first_ = nullptr;
@@ -2186,6 +2189,7 @@ class [[nodiscard]][[= owns_its_storage{}]] FreshHeapElements final {
     }
 
     friend class HeapArray<T, Place, Align>;
+    friend class MaskedArray<T, Place, Align>;
     friend class ColumnsFrameKeyDoor;
 
 public:
@@ -3479,11 +3483,22 @@ class [[nodiscard]][[= ::foundation::linear::linear_when<::foundation::linear::i
       public OwnerCore<detail::owner::MaskedArrayState<T, Align, detail::block_place_t<Place>>,
                        MaskedArray<T, Place, Align>> {
     using State = detail::owner::MaskedArrayState<T, Align, detail::block_place_t<Place>>;
+    using Fresh = FreshHeapElements<T, Align, detail::block_place_t<Place>>;
     using Core = OwnerCore<State, MaskedArray>;
     // The proof of a take that the mint holds the token of the place.
     using Right = detail::PlaceRight<typename State::facts::place>;
     // The key of the run, for the frame door frame_run_, a friend.
     using Core::run_key_;
+
+    // Starts count elements in new storage from their default constructor, and takes the
+    // storage.  Complexity: O(count) constructions.
+    CRUCIBLE_INLINE void build_elements_(T* first, MaskedCount count) noexcept {
+        std::size_t const elements = count.raw();
+        for (std::size_t position = 0; position != elements; ++position) {
+            ::new(static_cast<void*>(first + position)) T();
+        }
+        this->state_ = State{first, count.mask()};
+    }
 
     // The read verb view comes from the base RunReadVerbs, as the row of the
     // lend table names it: a MaskedArray gives no cursor and no get, and its
@@ -3590,11 +3605,15 @@ public:
         ::foundation::alloc::SlotCount<T, Align> const slots =
             ::foundation::alloc::SlotCount<T, Align>::check(elements).expect(
                 "a masked count fits each layout that the mint of a MaskedArray admits");
-        T* const first = detail::take_storage_<typename State::facts>(right, slots);
-        for (std::size_t position = 0; position != elements; ++position) {
-            ::new(static_cast<void*>(first + position)) T();
-        }
-        this->state_ = State{first, count.mask()};
+        build_elements_(detail::take_storage_<typename State::facts>(right, slots), count);
+    }
+
+    // The same elements in the storage that the try mint took, which holds count
+    // elements.  Complexity: O(count) constructions.
+    [[nodiscard]] explicit MaskedArray(detail::HeapArrayKey const& /*key*/, Fresh&& fresh, MaskedCount count) noexcept
+        requires std::is_nothrow_default_constructible_v<T>
+    {
+        build_elements_(std::move(fresh).take_storage(), count);
     }
 
     // The core of foundation/core/Owner.h gives the moves and the end of an
@@ -3836,6 +3855,22 @@ template <class T, std::size_t Align = alignof(T), class Marker>
     return MaskedArray<T, Marker, Align>{detail::HeapArrayDoor::key(), allocation, count};
 }
 
+// The result of a try mint of a MaskedArray: the array, or the reason that the door of
+// the allocation door that can fail gave no storage.
+template <class T, std::size_t Align = alignof(T), StoragePlace Place = Alloc>
+using MaskedArrayTake = Result<MaskedArray<T, Place, Align>, ::foundation::alloc::AllocError>;
+
+// The try form of mint_masked_array, for an owner that goes on when the host has no
+// memory (the fallible doors of foundation/alloc/Layout.h).  The elements start only
+// after the storage came.  Complexity: one allocation and O(count) constructions.
+template <class T, std::size_t Align = alignof(T), class Marker>
+    requires CanMintMaskedArray<T, Align, Marker>
+[[nodiscard]] MaskedArrayTake<T, Align, Marker> try_mint_masked_array(Marker allocation, MaskedCount count) noexcept {
+    CRUCIBLE_TRY(fresh, (detail::try_fresh_heap_elements_<T, Align, Marker>(allocation, ElementCount{count.raw()})));
+    return MaskedArrayTake<T, Align, Marker>{
+        MaskedArray<T, Marker, Align>{detail::HeapArrayDoor::key(), std::move(fresh), count}};
+}
+
 // A plain count of elements is no masked count, so this twin gives the
 // reason.
 template <class T, std::size_t Align = alignof(T), class Marker>
@@ -3843,6 +3878,11 @@ template <class T, std::size_t Align = alignof(T), class Marker>
 void mint_masked_array(Marker allocation, ElementCount elements) =
     delete("mint_masked_array takes a MaskedCount: check a count at its boundary with MaskedCount::check, or name a "
            "constant with MaskedCount::constant<Count>()");
+template <class T, std::size_t Align = alignof(T), class Marker>
+    requires CanMintMaskedArray<T, Align, Marker>
+void try_mint_masked_array(Marker allocation, ElementCount elements) =
+    delete("try_mint_masked_array takes a MaskedCount: check a count at its boundary with MaskedCount::check, or name "
+           "a constant with MaskedCount::constant<Count>()");
 
 // Frame doors
 

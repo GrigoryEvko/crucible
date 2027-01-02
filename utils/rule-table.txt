@@ -1766,8 +1766,12 @@ witness <foundation/core/Array.h> private | foundation::core::FreshHeapElements<
 witness <foundation/core/Array.h> no-match | foundation::core::WriteLease<int> | foundation::core::WriteLease<int>{forge::rvalue<int*>(), forge::rvalue<unsigned long>()}
 # A MaskedArray has no constructor from a pointer either.  Its constructor
 # takes the key of HeapArrayDoor, so each MaskedArray comes through
-# mint_masked_array.
+# mint_masked_array and its try form.
 witness <foundation/core/Array.h> no-match | foundation::core::MaskedArray<int> | foundation::core::MaskedArray<int>{forge::rvalue<int*>(), forge::rvalue<unsigned long>()}
+# The blocks of a cut name the ChunkQueue that gave them, and they cut no other
+# one.  Only that queue makes them, so a forger with a queue and a position
+# gets none.
+witness <foundation/core/ChunkQueue.h> private | foundation::core::ChunkQueue<8, int>::FrontBlocks | foundation::core::ChunkQueue<8, int>::FrontBlocks{forge::lvalue<foundation::core::ChunkQueue<8, int>>(), forge::rvalue<unsigned long>()}
 # A FixedHeapArray has no constructor from a pointer either.  Its constructor
 # takes the key of HeapArrayDoor, so each FixedHeapArray comes through
 # mint_fixed_heap_array.

@@ -61,6 +61,9 @@ target_link_libraries(text_equal_probes PRIVATE crucible_dialect)
 add_library(run_door_probes OBJECT run_doors.cpp)
 target_include_directories(run_door_probes PRIVATE ${CMAKE_SOURCE_DIR}/include)
 target_link_libraries(run_door_probes PRIVATE crucible_dialect)
+add_library(try_form_probes OBJECT try_form_callers.cpp)
+target_include_directories(try_form_probes PRIVATE ${CMAKE_SOURCE_DIR}/include)
+target_link_libraries(try_form_probes PRIVATE crucible_dialect)
 add_library(memory_link_probe OBJECT memory_link.cpp)
 target_include_directories(memory_link_probe PRIVATE ${CMAKE_SOURCE_DIR}/include)
 target_link_libraries(memory_link_probe PRIVATE crucible_dialect)
@@ -197,7 +200,8 @@ if(CMAKE_BUILD_TYPE MATCHES "Release")
   # The section of the hot functions of the product.  GCC puts a function that
   # always calls a cold function into the cold section, and it compiles it for
   # size.  The check reads the objects of the build, and it refuses a stage of
-  # the background pipeline there (test/shape/check_hot_sections.py).  A build
+  # the background pipeline there, and a caller of a try form of the base in
+  # try_form_callers.cpp (test/shape/check_hot_sections.py).  A build
   # with a profile has no such test, because its profile can place a function
   # that ran rarely in the cold section, and that is right.
   if(CRUCIBLE_PGO STREQUAL "off")
